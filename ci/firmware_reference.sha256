@@ -2540,5 +2540,16 @@
 #     uart_link.c 新增 g_cmd_fb_n（UART8 回退帧数）。所有新状态量放 .bss_sram2（不占 DTCM heap0）。
 #   ESP32 固件：spi_link.c 加板端采样量（有货/无货/末dl/末rx0/无命令满/rx全零/非零）——已重烧。
 #   已上板验证：boot 0 fault；宿主 ci_check_host.sh 13/13 两次一致；check_size_budget stm32 PASS。
-c98830e9c10974801537bebc902d470000dd8740f0fbf9741f01533d07d45197  ymgui-h743.bin
-6520c03bc12b9052ba50cee2058a77b409282e7953bac48a25062daa55bc4277  ymgui-h743.elf
+# (历史) c98830e9c10974801537bebc902d470000dd8740f0fbf9741f01533d07d45197  ymgui-h743.bin
+# (历史) 6520c03bc12b9052ba50cee2058a77b409282e7953bac48a25062daa55bc4277  ymgui-h743.elf
+#
+# 【2026-12-20 三次更新：桌面天气卡片 4° 度符号位置微调（有意为之的功能改动，规则 a）】
+#   third_party/YMGUI/project_Demo/phone_shell/phone_ui.c：非 ASCII 回退字形里 U+00B0('°')
+#     且 large==1（display 大字模）时绘制位置上移 9 px、左收 1 px（圆顶在数字顶部下 4 px、
+#     与数字墨迹间距 3→2 px）；其它字号与非 ASCII 回退字形不受影响。
+#   host_check/host_board_stub.c：加宿主预览开关 HOST_WX_PREVIEW=1（默认不设，空态与 CI 不变）。
+#   已上板：probe-rs 烧录 + 复位，g_fault=0 / g_shell_rc=0；抓屏确认 4° 圆圈位于数字右上角；
+#   宿主 ci_check_host.sh 13/13 两遍逐字节一致；check_size_budget stm32 PASS；
+#   FLASH 1,736,864 B（82.82%），DTCM 44,804 B，heap0 37,112 B（不变）。
+acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02  ymgui-h743.bin
+54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931  ymgui-h743.elf

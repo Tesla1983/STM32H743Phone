@@ -13,6 +13,7 @@
 #include "host_board_shim.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- 诊断全局量（板级定义在 src/uart_link.c / phone_ime.c）---- */
@@ -29,9 +30,18 @@ int BoardNet_HasTime(void)
     return 0;
 }
 
+/* 宿主预览开关：HOST_WX_PREVIEW=1 时首页天气卡片显示一组固定样例（晴天 4°），
+ * 用于"改完 UI 先在宿主渲染审核、再上板"（2026-12-20 加）。默认不设 = 原空态，
+ * 不影响 CI 的 13 张确定性截图。 */
+static int host_wx_preview(void)
+{
+    const char* p = getenv("HOST_WX_PREVIEW");
+    return (p != NULL && p[0] != 0 && p[0] != '0');
+}
+
 int BoardNet_HasWeather(void)
 {
-    return 0;
+    return host_wx_preview() ? 1 : 0;
 }
 
 void BoardNet_ClockHM(char* out, int n)
@@ -98,6 +108,17 @@ void BoardNet_HomeWeather(BoardNetHomeWeather* out)
 {
     if (out == NULL) { return; }
     memset(out, 0, sizeof(*out));
+    if (host_wx_preview())
+    {
+        /* 预览样例与 2026-12-20 板上实拍一致：柳州 4° 晴 高 11° 低 3°。 */
+        strncpy(out->city, "柳州市", sizeof(out->city) - 1);
+        strncpy(out->cond, "晴", sizeof(out->cond) - 1);
+        strncpy(out->temp, "4°", sizeof(out->temp) - 1);
+        strncpy(out->highlow, "高 11°  低 3°", sizeof(out->highlow) - 1);
+        strncpy(out->updated, "更新 16:40", sizeof(out->updated) - 1);
+        out->has_data = 1;
+        return;
+    }
     /* 宿主没有 ESP32：整卡走无数据空态，卡片仍显示地点空 + 等待天气。 */
     strncpy(out->cond, "等待天气", sizeof(out->cond) - 1);
     strncpy(out->temp, "--", sizeof(out->temp) - 1);
@@ -105,7 +126,7 @@ void BoardNet_HomeWeather(BoardNetHomeWeather* out)
 
 int BoardNet_WeatherCode(void)
 {
-    return -1;
+    return host_wx_preview() ? 0 : -1;
 }
 
 int BoardNet_CityCount(void)

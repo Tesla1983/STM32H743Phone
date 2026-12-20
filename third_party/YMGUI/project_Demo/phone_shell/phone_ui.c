@@ -152,7 +152,19 @@ void PhoneUI_draw_text(GYSURFACE surface, const char* value, GYcolor color,
 		}
 		else
 		{
-			YMGUI_Draw_Glyph(surface, &YMGUI_Font_Default, x, top + (font_heights[large] - 16) / 2, cp, color);
+			int fy = top + (font_heights[large] - 16) / 2;
+			int fx = x;
+			/* '°'（U+00B0）在 display 大字模（large==1，66px 行高）下：
+			 * 默认 16px 字模按 (66-16)/2 垂直居中会落在数字腰部（实测 4° 的
+			 * 圆圈中心在行内 y=29.5，数字墨迹 14..51，看起来像下标）。
+			 * 度符号应位于数字右上角：上移 9px、左收 1px（与数字墨迹间距
+			 * 3→2px）。其余字号（底部高低温小字）保持原居中不动。 */
+			if (cp == 0xB0u && large == 1u)
+			{
+				fy -= 9;
+				fx -= 1;
+			}
+			YMGUI_Draw_Glyph(surface, &YMGUI_Font_Default, fx, fy, cp, color);
 			x += 16;
 		}
 	}
