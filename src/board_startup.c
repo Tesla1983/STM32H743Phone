@@ -31,6 +31,29 @@ void board_init_memory(void)
     uint32_t *src = &_sidata;
     uint32_t *dst;
 
+    /* 0) ★ R11-04 修复（2026-12-19）：先使能 D2 域 SRAM 时钟（SRAM1/2/3），再清零。
+     *
+     * 【为什么】实测：`SystemInit`（CMSIS）里使能 D2SRAM 时钟的那段被 `#if defined
+     *   (DATA_IN_D2_SRAM)` 包住、本工程未定义 ⇒ 从复位到 board_init_memory 执行时，
+     *   `RCC->AHB2ENR` 的 D2SRAM1/2/3 使能位（bit29/30/31）**恒为 0**。
+     *   在这种状态下，对 D2 域 SRAM（`.bss_ime`/`.bss_dma`/`.bss_sd`/`.bss_sram2`/
+     *   `.bss_audio`，地址 0x3000_xxxx/0x3002_xxxx）的清零写入**在 CPU 侧可见**（volatile
+     *   回读为 0），但**不可靠地落到物理 SRAM**（SWD 直接读物理存储仍是尚未清零的旧值，
+     *   表现为"上电初值不确定"）。真正使能时钟的是 `src/dma_bench.c` 里的
+     *   `__HAL_RCC_D2SRAM1_CLK_ENABLE()` 与 `src/rng_service.c` 的 RNG 时钟 —— 都在
+     *   board_init_memory **之后**，对本次清零已无补。
+     *
+     * 【依据】RM0433 §8.4：写 RCC 的使能位需要 2 个 AHB 时钟周期才生效，且对使能后才
+     *   可安全访问该时钟域（这是"读回同步"惯用法的由来）。故此处写后读回一次。
+     *   本函数运行在 C 全局可用之前，不能用 HAL 宏/全局变量，只直接操作寄存器。
+     */
+    {
+        volatile uint32_t *ahb2enr = (volatile uint32_t *)0x580244DCu;  /* RCC->AHB2ENR */
+        ahb2enr[0] |= (1u << 29) | (1u << 30) | (1u << 31);             /* SRAM1/2/3 (D2SRAM1/2/3) */
+        (void)ahb2enr[0];                 /* 读回：等使能位稳定（约 2 个 AHB 周期） */
+        __asm volatile ("dsb 0xF" ::: "memory");   /* 排空写缓冲，确保时钟已开再开始清零 */
+    }
+
     /* 1) 把 .data 的初值从 flash 搬到 DTCM */
     for (dst = &_sdata; dst < &_edata;)
     {

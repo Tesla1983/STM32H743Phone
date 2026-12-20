@@ -94,6 +94,9 @@ static uint32_t s_cur_seq;
 static int      s_last_rs_valid;
 static char     s_last_rs[FRAME_MAX_LEN];
 static uint32_t s_dup_n;
+static uint32_t s_trunc_n;      /* R11-05：因事务位错而丢掉的**截断半条命令**数（见 cmd_feed） */
+static uint32_t s_stale_n;      /* R11-05：因超时无终止符而强制丢弃的半条命令数 */
+static int64_t  s_line_t0_us;   /* 当前半条命令**首字节**到达的时刻（R11-05 超时兜底用） */
 
 /* ====================== CRC-16/CCITT-FALSE ====================== */
 /*
@@ -770,13 +773,39 @@ static void handle_line(char *s)
 
 /* ====================== 接收任务 ====================== */
 
-/* ---- 单字节进命令解析层：行重组（遇 '\n' 成行）→ handle_line；'\r' 丢弃 ----
- * UART 命令口与 SPI 从机都走这里，避免两套重组逻辑分叉。 */
+/* ---- 单字节进命令解析层：行重组（遇 '\n' 成行）→ handle_line；'\r'/0x00 丢弃 ----
+ * UART 命令口与 SPI 从机都走这里，避免两套重组逻辑分叉。
+ *
+ * ⚠⚠ 0x00 必须作为"截断片段"的判据（R11-05，2026-12-19 上板定位）：
+ *   命令在 SPI 事务里以"3 字节头(data_len) + 命令字节"传过来，主机在**事务尾部**用
+ *   0x00 填充。若这次事务的 `data_len` 头被位错（本链路实测 MISO 侧就有 ~10% 的
+ *   事务位错），从机的长度校验 `rcv_bits >= (3+cmdlen)*8` 仍会通过（rcv_bits 是满
+ *   512），于是它把**主机填充的 0x00 也一并喂进来**；而真正的 `\n` 落在被丢弃的那
+ *   段里 ⇒ 这一条命令**永远等不到终止符**。旧实现只在 '\n' 才推进，于是这一截
+ *   被污染的半条命令会把 s_line 卡住，后续所有 BTF 命令都被并进这段前缀里、
+ *   由 handle_line 的"取最后一个 '$'"吞掉 ⇒ 从机表现成"收到命令却零响应"，
+ *   主机侧就是 **会话卡死 / 重开 OPEN 超时**（曾实测连续 10 轮 OPEN_TO、
+ *   直到 ~100 s 后 s_line 溢出 256 才自愈）。
+ *   ⇒ 修法：0x00 在**任何合法命令行里都不可能出现**（命令是 ASCII），一旦收到就
+ *     判定"当前半条命令已被截断"，**丢弃它并复位累加器**，绝不把 0x00 存进 s_line。
+ *     这样一次位错最多损失一条命令（GET/OPEN 本就带超时重发），不会把命令通道卡死。
+ *
+ * 另加一条**时间兜底**（见 cmd_line_timeout_check）：万一异常只表现为"片段无终止符
+ * 且迟迟没有下一个 0x00/'\n'"，超过 CMD_LINE_STALE_US 也强制丢弃，保证必然自愈。 */
 static void cmd_feed(uint8_t c)
 {
     s_rx_bytes++;
     s_ring[s_ring_w & 63u] = c;
     s_ring_w++;
+    if (c == 0x00u) {
+        /* 主机事务尾部的填充：说明前面那段是**被截断的半条命令**（丢了 '\n'）。
+         * 丢弃这半条，不复位命令流（下一条完整命令照常进来）。 */
+        if (s_line_n > 0u) {
+            s_trunc_n++;
+            s_line_n = 0;
+        }
+        return;
+    }
     if (c == '\n') {
         s_line[s_line_n] = '\0';
         if (s_line_n > 0) {
@@ -801,6 +830,12 @@ static void cmd_feed(uint8_t c)
         }
         s_line_n = 0;
     } else if (c != '\r') {
+        if (s_line_n == 0u) {
+            /* 记录**半条命令首字节**到达的时刻：cmd_line_stale_check() 用它判超时。
+             * 正常命令行毫秒级就到齐；能在这里留下 >2 s 的残留，必然是丢了终止符
+             * 的截断片段（0x00 判据没覆盖到的那一类）。 */
+            s_line_t0_us = esp_timer_get_time();
+        }
         if (s_line_n + 1u < sizeof(s_line)) {
             s_line[s_line_n++] = (char)c;
         } else {
@@ -816,6 +851,24 @@ void uplink_cmd_feed_bytes(const uint8_t *buf, size_t len)
     }
 }
 
+/* R11-05 兜底：一条命令的"半成品"在累加器里最长允许停留多久。
+ * 命令是短 ASCII 行，正常毫秒级就到齐；超过这么久还没等到终止符，必然是
+ * 截断残留（0x00 判据没覆盖到的那一类），强制丢弃以免卡住命令通道。
+ * 2 s 是"远大于一帧命令的传输时间、又远小于主机 GET 超时重发的节奏"的取值。 */
+#define CMD_LINE_STALE_US  (2000000)
+
+/* 由命令任务循环周期调用（每 ≤50 ms 一拍）。保证半条命令不会无限期占着累加器。 */
+static void cmd_line_stale_check(void)
+{
+    if (s_line_n == 0u) {
+        return;
+    }
+    if ((esp_timer_get_time() - s_line_t0_us) > CMD_LINE_STALE_US) {
+        s_stale_n++;
+        s_line_n = 0;
+    }
+}
+
 static void cmd_task(void *arg)
 {
     (void)arg;
@@ -827,6 +880,10 @@ static void cmd_task(void *arg)
     unsigned idle = 0;              /* 连续空读次数，用来打周期性心跳日志 */
 
     for (;;) {
+        /* R11-05 兜底：清掉在累加器里停留过久的截断残留，保证命令通道必然自愈。
+         * 放在循环最前，让下面 uart_read_bytes 最长 50 ms 的节奏给它天然定拍。 */
+        cmd_line_stale_check();
+
         /* 自测文件源按需补货（SPP 会话下是空操作）。
          * uart_read_bytes 的最长超时是 50 ms ⇒ 就算一直没命令，这里也至少
          * 每 50 ms 跑一次，自测会话不会卡在"等数据"。 */
@@ -851,10 +908,14 @@ static void cmd_task(void *arg)
                     h += snprintf(hex + h, sizeof(hex) - h, "%02X ",
                                   s_ring[(st + i) & 63u]);
                 }
-                ESP_LOGI(TAG, "[扫描] %lu bps: 期间收到 %lu 字节, 行 %lu | %s",
+                ESP_LOGI(TAG, "[扫描] %lu bps: 期间收到 %lu 字节, 行 %lu | "
+                              "截断 %lu 超时 %lu 重复 %lu | %s",
                          (unsigned long)baud,
                          (unsigned long)(s_rx_bytes - s_mark_bytes),
-                         (unsigned long)s_rx_lines, hex);
+                         (unsigned long)s_rx_lines,
+                         (unsigned long)s_trunc_n,
+                         (unsigned long)s_stale_n,
+                         (unsigned long)s_dup_n, hex);
 
                 s_mark_bytes = s_rx_bytes;
                 /* 扫描已结束（波特率不是根因），这里恢复为固定速率，

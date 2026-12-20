@@ -2519,5 +2519,15 @@
 # 【尺寸】text 1,711,876 → 1,713,004（+1,128 B）；data 4,604；bss +688 B；
 #   FLASH 1,734,792 → 1,736,320 B（82.79%）；SRAM2 104,840 → 105,472 B（80.47%）；
 #   DTCM heap0 37,176 → 37,112 B（门槛 36,864，余 248 B）。
-aef6acfb54d95bd975af26b2c2480489fe1da93be914af11f03319416f583bcf  ymgui-h743.bin
-5f42d2b34e55a702b451a7c4a9e7ebd23ec4d93ba0328751cc6ceea96e5d4dce  ymgui-h743.elf
+48d61c9d8593c73c27c06f83e4e43ed16d9ee608a7b8a4d11abdf1569c8cb20d  ymgui-h743.bin
+45ce2dac62bc2fc8ef448b87e6925096e43ba7296ee3745f5b4548142c0a7ddf  ymgui-h743.elf
+#
+# 【2026-12-20 更新：R11-04 + R11-05 修复（有意为之的功能改动，规则 a）】
+#   R11-04：board_startup.c 在清 D2 段前开 AHB2ENR 的 D2SRAM1/2/3 时钟，
+#           修"清零写不进物理 SRAM、复位后 SWD 读到残留"的实测缺陷。
+#   R11-05：bt_recv.c 三处——发起相位 300 ms 自愈重发 + 12 s 总时长封顶、
+#           GET 超时不再累加判死预算（交 STALL 12 s）、会话收尾 ABORT 连发 3 遍。
+#   已上板：两端重新编译+烧录+复位验证；宿主 ci_check_host.sh 13/13 两遍逐字节同；
+#   check_size_budget stm32 PASS（FLASH 82.80%）；check_build_inputs 2/2 PASS。
+#   ⚠ R11-05 残留 OPEN_TO 未闭环（见 docs/ESP32_RADIO_BT_FILE_PLAN.md §9.5），
+#     被否证的 ESP32 改动已回退，板上固件与本哈希一致。

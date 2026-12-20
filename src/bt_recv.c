@@ -31,8 +31,21 @@
  *   （约 1 笔事务），加上对端任务调度，往返本来就有十几毫秒的天然间隔，
  *   不会把对端打爆。真正需要慢下来的是"对端说暂时没数据"那一支 —— 那说明
  *   手机还没发过来，hammer 它只是白跑 SPI 事务，所以隔 25 ms 再问。 */
-#define OPEN_ACK_MS      4000u
-#define OPEN_TRY_MAX     3u
+/* R11-05：发起相位（等 `$!RS,BTF,<rc>` 受理回执）**不能像原来那样"每 4 s 问一次、只问 3 次"**。
+ *   命令通道（STM32 命令环 → SPI 从机命令区）会偶发把**整条命令**丢掉（实测 ~6%~20%）：
+ *   GET 相位靠"无应答 300 ms 重发（GET_ACK_MS）"把这种丢包自愈掉了，所以批量传输里几乎看不出；
+ *   但发起相位原来 4 s × 3 = 12 s 才判死，**一条发起命令被丢就等于白等 4 s**，连丢 3 条
+ *   就是 `BTE_OPEN_TO`（会话根本没开起来）。
+ *   ——这正是 R11-05"重开会话 OPEN 超时"的指纹：楔死轮 `g_cmd_tx` 只涨 4~6（≈ 3 次 OPEN 重发），
+ *     而干净一轮要发 ~57 条（GET 连跑），即**那轮卡在发起相位、连 GET 都没进**。
+ *   ⇒ 发起相位也按 **OPEN_RESEND_MS(300 ms)** 这个自愈节奏重发，只把"总时长"当上限：
+ *     瞬时丢 1~2 条能自愈；对端真的不通/真忙才在 OPEN_PHASE_MAX_MS 内判死。
+ *   对端在开蓝牙（同步阻塞几百 ms）时发来的重发命令会排在命令环里、被 v1.3 序号去重**只执行一次**，
+ *   不会重复开一次蓝牙（见对端 `handle_line` 的 s_last_seq 去重）。 */
+#define OPEN_RESEND_MS   300u     /* 发起受理回执没来时的重发节奏（对齐 GET_ACK_MS 的自愈节奏） */
+#define OPEN_PHASE_MAX_MS 12000u  /* 发起相位总时长上限：超过才判 OPEN_TO
+                                   *（对端开蓝牙的几百 ms 静默远小于它；与旧 STALL 同量级） */
+#define OPEN_TRY_MAX     3u       /* 对端**明确拒绝**（rc<=0）时的重试次数上限，防死循环 */
 #define GET_ACK_MS       300u    /* 发了 GET 之后**一个下行字节都没有**多久 ⇒ 判定 GET 丢了，重发 */
 #define GET_ACK_BUSY_MS  1500u   /* 有字节在下行（块正在搬）时的上限：只慢不重发，见 ⑦ 注释 */
 #define GET_GAP_MS       2u
@@ -51,6 +64,25 @@
 #define BT_IDLE_MAX_MS   5000u
 
 #define BT_NAME_FALLBACK "bt_recv.bmp"
+
+/* 会话收尾/失败时把 `$?BTF,ABORT` 连发这么多遍。
+ *
+ * ⚠ 为什么是"连发"而不是"发一次 + 等确认"（2026-10-10 **真实路径**实测后定的）：
+ *   实测中止后对端**根本没收到**这条命令（本板 `$BT帧` 不增、对端日志无 ABORT、
+ *   对端 state 仍停在 1），因为 SPI 链路的命令通道有 6%~20% 的丢包，
+ *   而 ABORT 和 GET 不同 —— GET 丢了有"无应答 300 ms 重发"兜着，
+ *   ABORT 是一次性的，丢了就是丢了。
+ *   ⇒ 连发 ABORT_N 遍，每遍都是独立的一笔事务，命中率 1−p^N
+ *     （p=0.2 时 3 遍即 99.2%）。
+ *
+ * ⚠ 连发**绝对安全**，有两条独立保证：
+ *   ① 对端 `bt_file_abort()` 在 `BT_FILE_IDLE` 时**直接 return**（幂等）；
+ *   ② 更彻底的一条：对端 `bt_file_open()` 的**第一行就是 `session_reset()`**
+ *      ⇒ 即使所有 ABORT 都丢了，下次「开始接收」的 OPEN 也会无条件清干净旧会话。
+ *      （实测印证：那一轮 ABORT 全丢、对端 state 停在 1，紧接着再开会话仍然成功。）
+ *   所以这里不做"带状态确认的重发相位"—— 那要给 poll 再加一个尾巴状态，
+ *   而上面第 ② 条已经能自愈，代价与收益不成比例。 */
+#define ABORT_N          3u
 
 /* ---- 会话状态 ---- */
 static uint32_t s_state;        /* BT_RECV_* */
@@ -370,6 +402,16 @@ static void fail(uint32_t stage)
     discard_sink();
     s_state   = BT_RECV_ERROR;
     s_opening = 0u;
+
+    /* R11-05：会话失败时也**主动通知对端释放会话**——
+     *   否则本板视图已回到 ERROR/下一次会重开新会话，但对端的文件会话（含它 16 KB
+     *   接收环、SPP"等数据"态）还挂着，下次 OPEN 前后这一段会互相错位（实测"重开
+     *   OPEN 超时"的邻轮指纹就是它）。对端 `bt_file_abort()` 幂等（IDLE 时直接返回），
+     *   且对端 `bt_file_open()` 第一行本就是 session_reset()，所以这里扫一次是纯加固、
+     *   不会引入新状态。连发 3 遍（见 ABORT_N 的注释：命令通道有丢包，ABORT 一次性就丢）。
+     *   ⚠ 放在本函数**最后**：ABORT 走同一条命令通道，不能影响上面诊断量的落定。 */
+    for (uint32_t i = 0u; i < ABORT_N; i++)
+        (void)uart_link_cmd("?BTF", "ABORT");
 }
 
 static void finish_ok(void)
@@ -411,8 +453,16 @@ static void finish_ok(void)
     s_opening = 0u;
 
     /* 通知对端会话结束（让它释放环形缓冲、停 SPP 服务端的"等数据"状态）。
-     * 这一步失败无所谓：本模块已经不再跟随 $BT 了。 */
-    (void)uart_link_cmd("?BTF", "ABORT");
+     * ⚠ R11-05：原来只发**一遍**——命令通道有 6%~20% 整条丢包，实测 60 轮压力里
+     *   52 次会话开启 vs 47 次对端"会话中止"，**5 轮 ABORT 丢了**：对端仍停在
+     *   `BT_FILE_RECV`（`$BT state=2, recv` 冻结在半块处），下一轮新 OPEN 到来时
+     *   与残留会话错位 ⇒ `OPEN_TO`。与 `fail()`/`bt_recv_abort()` 一样连发 ABORT_N 遍，
+     *   命中率 1−p^N（p=0.2 时 3 遍即 99.2%）。对端 `bt_file_abort()` 幂等，安全。 */
+    {
+        uint32_t aseq = 0u;
+        for (uint32_t i = 0u; i < ABORT_N; i++)
+            (void)uart_link_cmd_ex("?BTF", "ABORT", &aseq);
+    }
 }
 
 /* ====================== 发命令 ====================== */
@@ -511,24 +561,7 @@ int bt_recv_start_test(uint32_t w, uint32_t h)
     return begin(1, w, h);
 }
 
-/* 中止时把 `$?BTF,ABORT` 连发这么多遍。
- *
- * ⚠ 为什么是"连发"而不是"发一次 + 等确认"（2026-10-10 **真实路径**实测后定的）：
- *   实测中止后对端**根本没收到**这条命令（本板 `$BT帧` 不增、对端日志无 ABORT、
- *   对端 state 仍停在 1），因为 SPI 链路的命令通道有 6%~20% 的丢包，
- *   而 ABORT 和 GET 不同 —— GET 丢了有"无应答 300 ms 重发"兜着，
- *   ABORT 是一次性的，丢了就是丢了。
- *   ⇒ 连发 ABORT_N 遍，每遍都是独立的一笔事务，命中率 1−p^N
- *     （p=0.2 时 3 遍即 99.2%）。
- *
- * ⚠ 连发**绝对安全**，有两条独立保证：
- *   ① 对端 `bt_file_abort()` 在 `BT_FILE_IDLE` 时**直接 return**（幂等）；
- *   ② 更彻底的一条：对端 `bt_file_open()` 的**第一行就是 `session_reset()`**
- *      ⇒ 即使所有 ABORT 都丢了，下次「开始接收」的 OPEN 也会无条件清干净旧会话。
- *      （实测印证：那一轮 ABORT 全丢、对端 state 停在 1，紧接着再开会话仍然成功。）
- *   所以这里不做"带状态确认的重发相位"—— 那要给 poll 再加一个尾巴状态，
- *   而上面第 ② 条已经能自愈，代价与收益不成比例。 */
-#define ABORT_N          3u
+/* 中止时把 `$?BTF,ABORT` 连发这么多遍——宏与理由见文件上方 ABORT_N 的定义。 */
 
 int bt_recv_abort(void)
 {
@@ -593,7 +626,12 @@ void bt_recv_poll(uint32_t now_ms)
     if (s_state == BT_RECV_IDLE || s_state == BT_RECV_DONE || s_state == BT_RECV_ERROR)
         return;
 
-    /* ---- ① 等 OPEN / TEST 的受理回执 ---- */
+    /* ---- ① 等 OPEN / TEST 的受理回执 ----
+     * R11-05：重发节奏改成 **OPEN_RESEND_MS(300 ms)**（对齐 GET 相位的自愈节奏），
+     *   不再"每 4 s 才问一次"。原来 4 s × 3 的节奏下，命令通道偶发丢一条发起命令
+     *   就白等 4 s、连丢 3 条即 OPEN_TO —— 这正是"重开会话 OPEN 超时"的成因。
+     *   现在瞬时丢包能在几百毫秒内被重发给补回来；只有**对端真的不通/一直忙**
+     *   才会撞到 OPEN_PHASE_MAX_MS(12 s) 上限而判 OPEN_TO。 */
     if (s_opening)
     {
         if (g_cmd_btf_rs != s_rs_base)
@@ -612,19 +650,20 @@ void bt_recv_poll(uint32_t now_ms)
             else
             {
                 /* 对端明确拒绝（BT 起不来 / 尺寸不合法）。重试几次再判死 ——
-                 * 无线电刚被打开时偶尔会返回忙。 */
+                 * 无线电刚被打开时偶尔会返回忙。这里的"忙"是**对端已回话**，
+                 * 所以仍按次数上限（OPEN_TRY_MAX）重试，避免无意义地连打对端。 */
                 s_open_try++;
                 if (s_open_try >= OPEN_TRY_MAX) { fail(BTE_OPEN); return; }
                 s_t0 = now_ms;
                 resend_request();
             }
         }
-        else if ((now_ms - s_t0) > OPEN_ACK_MS)
+        else if ((now_ms - s_t0) > OPEN_RESEND_MS)
         {
-            /* 发了没人应：链路不通（或对端正在开蓝牙，那一步要几百毫秒）。 */
-            s_open_try++;
-            if (s_open_try >= OPEN_TRY_MAX) { fail(BTE_OPEN_TO); return; }
+            /* 一段静默：可能是命令被丢（重发自愈），也可能是对端正在开蓝牙（几百 ms）。
+             * 只要发起相位总时长没到上限，就持续重发；到上限才判"对端没人应"。 */
             s_t0 = now_ms;
+            if ((now_ms - s_t_start) > OPEN_PHASE_MAX_MS) { fail(BTE_OPEN_TO); return; }
             resend_request();
         }
         return;
@@ -795,13 +834,20 @@ void bt_recv_poll(uint32_t now_ms)
         if (el > lim)
         {
             s_get_out  = 0u;
-            s_retry++;
+            /* ⚠ R11-05（2026-12-19 板上定位）：GET 超时**不能**累加 `s_retry`。
+             *   命令通道本身就是有损的（整条命令偶发被丢），所以"一笔 GET 没换来
+             *   字节"是这个链路的**常态**，重发就是它的自愈机制（见下方 send_get）。
+             *   旧实现把它并进 s_retry ⇒ 实测一次正常的下行停顿（9 笔连续 300 ms
+             *   无字节，合计才 ~2.7 s）就撞上 GET_TRY_MAX(8)、误判 BADSEQ 把整个会话
+             *   杀掉 —— 而同一时刻 ESP32 侧 `收下命令` 仍在正常累加、链路完全健康
+             *   （板上有据：r18 BADSEQ 时 ESP32 收下命令 4337 且全程未冻结）。
+             *   ⇒ GET 超时只**重发**；"链路是不是真死了"交给下面的 **STALL_MS(12 s)
+             *     无进展**判据（GET 一直不回时 s_t0 无人刷新，12 s 必到）。这样
+             *     瞬时停顿能自愈，真断链仍会被 STALL 逮住。 */
             s_need_get = 1u;
             s_next_get = now_ms;
             /* 诊断（2026-10-10）：GET 发出后超时。
-             * ⚠ 关键不是"总次数"而是**连续次数** —— 连续 6 笔就把 STALL_MS(12 s) 撑满、
-             *   会话判死。值 0 表示命令通道干净（--snap 0 不轮询时应为 0）。
-             *   g_bt_get_max 就是"最长连续无应答"，是区分"链路真断"与"测量干扰"的判据。 */
+             *   g_bt_get_max = "最长连续无应答笔数"，是区分"链路真断"与"瞬时停顿"的判据。 */
             g_bt_get_to++;
             s_get_to_run++;
             if (s_get_to_run > g_bt_get_max) g_bt_get_max = s_get_to_run;
