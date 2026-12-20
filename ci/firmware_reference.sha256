@@ -2519,8 +2519,8 @@
 # 【尺寸】text 1,711,876 → 1,713,004（+1,128 B）；data 4,604；bss +688 B；
 #   FLASH 1,734,792 → 1,736,320 B（82.79%）；SRAM2 104,840 → 105,472 B（80.47%）；
 #   DTCM heap0 37,176 → 37,112 B（门槛 36,864，余 248 B）。
-48d61c9d8593c73c27c06f83e4e43ed16d9ee608a7b8a4d11abdf1569c8cb20d  ymgui-h743.bin
-45ce2dac62bc2fc8ef448b87e6925096e43ba7296ee3745f5b4548142c0a7ddf  ymgui-h743.elf
+# (历史) 48d61c9d8593c73c27c06f83e4e43ed16d9ee608a7b8a4d11abdf1569c8cb20d  ymgui-h743.bin
+# (历史) 45ce2dac62bc2fc8ef448b87e6925096e43ba7296ee3745f5b4548142c0a7ddf  ymgui-h743.elf
 #
 # 【2026-12-20 更新：R11-04 + R11-05 修复（有意为之的功能改动，规则 a）】
 #   R11-04：board_startup.c 在清 D2 段前开 AHB2ENR 的 D2SRAM1/2/3 时钟，
@@ -2531,3 +2531,14 @@
 #   check_size_budget stm32 PASS（FLASH 82.80%）；check_build_inputs 2/2 PASS。
 #   ⚠ R11-05 残留 OPEN_TO 未闭环（见 docs/ESP32_RADIO_BT_FILE_PLAN.md §9.5），
 #     被否证的 ESP32 改动已回退，板上固件与本哈希一致。
+
+#
+# 【2026-12-20 二次更新：R11-05 二轮 —— 9 字节截断冻结取证 + 自动自愈（有意为之的功能改动，规则 a）】
+#   src/spi_link.c：新增冻结自愈（判据：rx 字节停滞后 cmd_tx 事务≥3 且静默≥1.5s；
+#     动作：mark_dead → 静默 2.5s → 降级探测→恢复；新增 g_spi_heal_n 与 g_spi_cmd_tr_n）；
+#     新增取证量 g_spi_dbg_*（末笔带命令事务 tx 全文 + HAL 返回/ErrorCount/计数/SR）；
+#     uart_link.c 新增 g_cmd_fb_n（UART8 回退帧数）。所有新状态量放 .bss_sram2（不占 DTCM heap0）。
+#   ESP32 固件：spi_link.c 加板端采样量（有货/无货/末dl/末rx0/无命令满/rx全零/非零）——已重烧。
+#   已上板验证：boot 0 fault；宿主 ci_check_host.sh 13/13 两次一致；check_size_budget stm32 PASS。
+c98830e9c10974801537bebc902d470000dd8740f0fbf9741f01533d07d45197  ymgui-h743.bin
+6520c03bc12b9052ba50cee2058a77b409282e7953bac48a25062daa55bc4277  ymgui-h743.elf

@@ -139,6 +139,10 @@ volatile int      g_uart_st_temp, g_uart_st_code;
 
 /* ---- 命令通道诊断量（2026-10-09）---- */
 volatile uint32_t g_cmd_tx;
+/* 走 UART8 回退通道发出的命令帧数（spi_link_active()==0 时）。
+ * ⚠ 放 SRAM2（.bss_sram2）：DTCM .bss 加 4 B 都在挤 heap0（见 spi_link.c 同处注释）。 */
+__attribute__((used, section(".bss_sram2"), aligned(8)))
+volatile uint32_t g_cmd_fb_n;
 volatile uint32_t g_cmd_rx;
 volatile uint32_t g_cmd_reconn;  /* 30 s 冻结超时后自动退回 IDLE 的次数（补丁20 重连锁存） */
 volatile uint32_t g_cmd_xor_fail;
@@ -985,7 +989,10 @@ int uart_link_cmd_ex(const char* type, const char* body, uint32_t* seq_slot)
     if (spi_link_active())
         (void)spi_link_cmd_enqueue(out);
     else
+    {
+        g_cmd_fb_n++;
         (void)uart_link_send(out);  /* 阻塞轮询，短帧 <20 字节 ⇒ ~0.2 ms @921600 */
+    }
     return n;
 }
 

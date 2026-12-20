@@ -198,6 +198,7 @@ extern volatile uint32_t g_net_bad_pkts;   /* 有 '$' 有 '*' 但字段不对的
  *   两者都涨                    ⇒ 双向通
  */
 extern volatile uint32_t g_cmd_tx;           /* 已发出的命令帧数 */
+extern volatile uint32_t g_cmd_fb_n;         /* 其中走 UART8 回退发出的帧数 */
 extern volatile uint32_t g_cmd_rx;           /* 已收到的 $! 响应帧数 */
 extern volatile uint32_t g_cmd_xor_fail;     /* 响应校验失败（说明线路有噪声） */
 extern volatile uint32_t g_cmd_ping_ok;      /* PING 握手成功次数 */

@@ -140,6 +140,22 @@ WORD_ALIGNED_ATTR static uint8_t s_txb[SLAVE_PRIME][XFER_BYTES];
 WORD_ALIGNED_ATTR static uint8_t s_rxb[SLAVE_PRIME][XFER_BYTES];
 static spi_slave_transaction_t    s_trans[SLAVE_PRIME];
 
+/* R11-05 板端采样（在 slave_fill_queue / 事务处理里更新，单任务写，汇总日志读）：
+ *   有货笔数 / 无货笔数 / 末次 data_len / 末次主机头 rx[0]。
+ *   ⚠ 判据：失败窗口若"有货笔数"在涨而主机 rxb=0 ⇒ 字节在"出站环→tx buffer→MISO"
+ *   这一段丢了（物理层）；若"有货笔数"不涨 ⇒ 出站环本来就是空的（响应没产生/没入环）。 */
+static uint32_t s_fill_data_n;      /* slave_fill_queue 里 n>0 的笔数 */
+static uint32_t s_fill_empty_n;     /* slave_fill_queue 里 n==0 的笔数 */
+static uint32_t s_last_dl;          /* 末次填的 data_len */
+static uint32_t s_no_cmd_full_n;    /* 满事务（512bit）但 rx[0]!=0x01 的笔数 */
+static volatile uint32_t s_last_rx0 = 0xFFFFFFFFu;
+/* R11-05 根因判别（2026-12-20）：满 512bit 事务里 rx 64 字节"全零 / 有非零"各多少笔、
+ * 末次 rx[1..2]。若冻结窗里"rx全零"照涨（= 只剩 fill 前 memset 的 0）⇒ DMA 没把收到的
+ * 数据写进 rx 缓冲（从机接收/DMA/线路侧），而不是主机没发 0x01。 */
+static uint32_t s_rx_full_zero_n;
+static uint32_t s_rx_full_nz_n;
+static uint32_t s_last_rx1, s_last_rx2;
+
 /* 把出站环前段装进第 k 槽并排队。
  * head 可能被 uplink_task / cmd_task 并发改写（双核），取数包在临界区里。 */
 static esp_err_t slave_fill_queue(uint32_t k)
@@ -155,6 +171,10 @@ static esp_err_t slave_fill_queue(uint32_t k)
         s_tx_tail = (s_tx_tail + 1u) & TX_RING_MASK;
     }
     portEXIT_CRITICAL(&s_ring_mux);
+
+    /* R11-05 采样 */
+    if (n > 0u) s_fill_data_n++; else s_fill_empty_n++;
+    s_last_dl = n;
 
     /* 其余填 0xFF（data_len 权威，忽略填充）；头部标 data_len */
     for (uint32_t i = 3u + n; i < XFER_BYTES; i++) {
@@ -291,6 +311,20 @@ static void spi_slave_task(void *arg)
         uint32_t cmdlen   = 0;
         int      has_cmd  = (rcv_bits >= 24u) && (rx[0] == 0x01u);
 
+        /* R11-05 采样：记主机头字节；满事务却没命令（rx[0]!=0x01）单独计数——
+         * 正常心跳事务 tx[0]=0x00；位错时则可能是别的值（如被 0x00 截断/翻转）。 */
+        s_last_rx0 = (uint32_t)rx[0];
+        s_last_rx1 = (uint32_t)rx[1];
+        s_last_rx2 = (uint32_t)rx[2];
+        if (rcv_bits == (XFER_BYTES * 8u)) {
+            s_no_cmd_full_n += (rx[0] != 0x01u) ? 1u : 0u;
+            uint32_t nz = 0u;
+            for (uint32_t i = 0; i < XFER_BYTES; i++) {
+                if (rx[i] != 0u) { nz = 1u; break; }
+            }
+            if (nz != 0u) s_rx_full_nz_n++; else s_rx_full_zero_n++;
+        }
+
         if (has_cmd) {
             cmdlen = (uint32_t)(rx[1] | (rx[2] << 8));
         }
@@ -334,11 +368,20 @@ static void spi_slave_task(void *arg)
         {
             uint32_t period = bt_file_is_open() ? 512u : 8192u;
             if ((s_rx_n % period) == 0u) {
-                ESP_LOGI(TAG, "#%lu 事务累计 | 空事务 %lu | 命令区截断 %lu | 尾部截断 %lu | 收下命令 %lu | 补排失败 %lu | 出站剩余 %lu",
+                ESP_LOGI(TAG, "#%lu 事务累计 | 空事务 %lu | 命令区截断 %lu | 尾部截断 %lu | 收下命令 %lu | 补排失败 %lu | 出站剩余 %lu | "
+                              "有货 %lu 无货 %lu 末dl %lu 末rx0 %02X 无命令满 %lu xport %d | "
+                              "rx全零 %lu rx非零 %lu 末rx12 %02X%02X",
                          (unsigned long)s_rx_n, (unsigned long)s_bad_zero,
                          (unsigned long)s_bad_cmd, (unsigned long)s_bad_part,
                          (unsigned long)s_cmd_n, (unsigned long)s_qfail,
-                         (unsigned long)((s_tx_head - s_tx_tail) & TX_RING_MASK));
+                         (unsigned long)((s_tx_head - s_tx_tail) & TX_RING_MASK),
+                         (unsigned long)s_fill_data_n, (unsigned long)s_fill_empty_n,
+                         (unsigned long)s_last_dl,
+                         (unsigned)(s_last_rx0 & 0xFFu),
+                         (unsigned long)s_no_cmd_full_n,
+                         (int)g_xport_spi,
+                         (unsigned long)s_rx_full_zero_n, (unsigned long)s_rx_full_nz_n,
+                         (unsigned)(s_last_rx1 & 0xFFu), (unsigned)(s_last_rx2 & 0xFFu));
             }
         }
     }

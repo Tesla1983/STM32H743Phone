@@ -39,6 +39,29 @@ volatile uint32_t g_spi_hz         = 0;
 volatile uint32_t g_spi_tx_n       = 0;
 volatile uint32_t g_spi_rx_bytes   = 0;
 volatile uint32_t g_spi_tx_bytes   = 0;
+/* R11-05 根因判别（2026-12-20）：真的带着 tx[0]=0x01 上过线的事务数。
+ *   冻结窗里若它照涨 ⇒ 主机确已组出 0x01 并上过线（问题在 MISO/MOSI 方向或从机 rx）；
+ *   若它不涨 ⇒ 环一直空（命令根本没入环 / 没到这层），对照 g_spi_tx_bytes 即可分辨。 */
+/* ⚠⚠ 这些是**诊断/取证量**，一律放 SRAM2（.bss_sram2，同 bt_recv.c 的 g_bt_bad_* 套路）：
+ *   2026-12-20 实测——把它们放 DTCM 的 .bss 会吃 heap0（_heap0_start 紧跟 DTCM .bss）：
+ *   仅多 104 B 就把本就临界的 heap0 挤爆 ⇒ build_ui 拿 NULL 写穿 ⇒ 开机 HardFault
+ *   （CFSR=0x400 IMPRECISE / HFSR FORCED / g_shell_rc 停 99，正是 ld 注释里记过的那条路）。 */
+#define SPI_DBG_BSS __attribute__((used, section(".bss_sram2"), aligned(8)))
+SPI_DBG_BSS volatile uint32_t g_spi_cmd_tr_n  = 0;
+/* R11-05 冻结取证（2026-12-20 二版）：末次"带命令事务(tx[0]=0x01)"的 tx 缓冲副本 +
+ * HAL 结束态。冻结期读这里：① tx 是否含整帧（排除"环里本来就缺尾"）；
+ * ② HAL 返回/ErrorCode/TxXferCount/RxXferCount；③ SPI1->SR（UDR/OVR/EOT 位）。
+ * ⚠ 只在带命令事务上刷新——否则 17 ms 后的空闲事务 memset 零会把现场冲掉。 */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_txn   = 0;   /* 取证样本序号 */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_n     = 0;   /* 该笔的 n */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_hst   = 0;   /* HAL 返回值（HAL_OK=0） */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_ec    = 0;   /* s_hspi.ErrorCode（调用后） */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_txc   = 0;   /* s_hspi.TxXferCount（调用后） */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_rxc   = 0;   /* s_hspi.RxXferCount（调用后） */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_sr    = 0;   /* SPI1->SR（调用后） */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_dlen  = 0;   /* 该笔解出的 dlen */
+SPI_DBG_BSS volatile uint32_t g_spi_dbg_rx0   = 0;   /* 该笔 rx[0] */
+SPI_DBG_BSS volatile uint8_t  g_spi_dbg_tx[64];      /* 该笔 tx 缓冲全文 */
 volatile uint32_t g_spi_irq_level  = 0;
 volatile int      g_spi_last_code  = -2;      /* -2=还没跑过 */
 
@@ -260,6 +283,26 @@ int spi_link_active(void)
     return (g_spi_init_rc == 0 && g_spi_healthy != 0) ? 1 : 0;
 }
 
+/* R11-05 冻结自愈（2026-12-20）：
+ *   故障形态（板端采样已定）：从机存活位照收（MISO 方向好），但**主机发出去的 64 字节
+ *   在从机侧只收到前 9 字节、其余全 0**，于是命令永远解析不出来（收下命令慢涨但无一
+ *   完整行）、响应恒 0 ⇒ 会话 OPEN 超时。手工实验（g_spi_sim_dead=1 静默 ~2.5 s 再放）
+ *   能让通道恢复，故这里把"静默-探测-恢复"做成固件自动动作：
+ *   判据 = 已上过线的命令事务数（g_spi_cmd_tr_n）比"上次收到响应字节时"多了 ≥3 笔，
+ *          且 ≥1.5 s 没有任何 rx 字节进展（g_spi_rx_bytes 不动）而链路仍判 healthy。
+ *   动作 = spi_link_mark_dead()（清环、healthy=0 ⇒ 命令自动改走 UART8 回退）+ 静默
+ *          SPI_HEAL_SILENCE_MS 不发任何事务 + 随后按降级探测（100 ms 一笔）连续 3 笔
+ *          存活即恢复 SPI。
+ *   ⚠ 状态放 SRAM2（SPI_DBG_BSS）：DTCM .bss 每多 1 字节都在挤 heap0（见上方注释）。 */
+#define SPI_HEAL_SILENCE_MS  2500u
+#define SPI_HEAL_IDLE_MS     1500u
+#define SPI_HEAL_CMD_MIN        3u
+SPI_DBG_BSS volatile uint32_t g_spi_heal_n = 0;
+static SPI_DBG_BSS uint32_t s_heal_until_ms;
+static SPI_DBG_BSS uint32_t s_rx_prog_ms;
+static SPI_DBG_BSS uint32_t s_rx_prog_bytes;
+static SPI_DBG_BSS uint32_t s_cmdtr_at_prog;
+
 int spi_link_cmd_enqueue(const char* text)
 {
     int n = 0;
@@ -295,6 +338,35 @@ void spi_link_poll(uint32_t now_ms)
         s_link_armed    = 1;
         s_last_alive_ms = now_ms;      /* 开机宽限：给从机启动留时间 */
         s_last_probe_ms = now_ms;
+        s_rx_prog_ms    = now_ms;      /* 自愈计时起点从首次 poll 起算 */
+        s_rx_prog_bytes = g_spi_rx_bytes;
+        s_cmdtr_at_prog = g_spi_cmd_tr_n;
+    }
+
+    /* ---- R11-05 冻结自愈：见 g_spi_heal_n 上方说明 ---- */
+    if (s_rx_prog_bytes != g_spi_rx_bytes)
+    {
+        s_rx_prog_bytes = g_spi_rx_bytes;
+        s_rx_prog_ms    = now_ms;
+        s_cmdtr_at_prog = g_spi_cmd_tr_n;
+    }
+    if (s_heal_until_ms != 0u)
+    {
+        if ((int32_t)(now_ms - s_heal_until_ms) < 0)
+            return;                    /* 静默窗：不发任何事务（命令走 UART8 回退） */
+        s_heal_until_ms = 0u;
+        s_last_probe_ms = now_ms - SPI_LINK_PROBE_MS;   /* 窗一结束立即开始探测 */
+    }
+    if (g_spi_healthy != 0 && g_spi_sim_dead == 0u &&
+        (g_spi_cmd_tr_n - s_cmdtr_at_prog) >= SPI_HEAL_CMD_MIN &&
+        (now_ms - s_rx_prog_ms) >= SPI_HEAL_IDLE_MS)
+    {
+        g_spi_heal_n++;
+        s_cmdtr_at_prog = g_spi_cmd_tr_n;
+        s_rx_prog_ms    = now_ms;
+        s_heal_until_ms = now_ms + SPI_HEAL_SILENCE_MS;
+        spi_link_mark_dead(now_ms);    /* healthy=0：清环 + 命令改走 UART8 */
+        return;
     }
 
     /* 测试钩子：模拟对端失联（不跑事务、立即降级）；写 0 后靠探测恢复 */
@@ -363,12 +435,16 @@ void spi_link_poll(uint32_t now_ms)
     for (uint32_t k = 0; k < budget; k++)
     {
         uint32_t t_tx;
+        int      had_cmd = 0;
+        HAL_StatusTypeDef hst;
         /* ---- 组主发缓冲：把命令环前段搬进 [3..]，其余填 0 ---- */
         memset(tx, 0, XFER);
         avail = (s_cmd_head - s_cmd_tail) & CMD_RING_MASK;
         if (avail > 0u)
         {
             n = (avail > (XFER - 3u)) ? (XFER - 3u) : avail;
+            g_spi_cmd_tr_n++;
+            had_cmd = 1;
             tx[0] = 0x01u;
             tx[1] = (uint8_t)(n & 0xFFu);
             tx[2] = (uint8_t)((n >> 8) & 0xFFu);
@@ -383,10 +459,23 @@ void spi_link_poll(uint32_t now_ms)
         t_tx = DWT->CYCCNT;
         HAL_GPIO_WritePin(SPI_CS_PORT, SPI_CS_PIN, GPIO_PIN_RESET);
         cs_delay();
-        rc = (HAL_SPI_TransmitReceive(&s_hspi, tx, rx, XFER, 200u) == HAL_OK) ? 0 : -1;
+        hst = HAL_SPI_TransmitReceive(&s_hspi, tx, rx, XFER, 200u);
+        rc = (hst == HAL_OK) ? 0 : -1;
         cs_delay();
         HAL_GPIO_WritePin(SPI_CS_PORT, SPI_CS_PIN, GPIO_PIN_SET);
         cs_gap();               /* ⚠ 不能退回 tiny_delay：从机要认出 CS 上升沿，见 cs_gap 注释 */
+        if (had_cmd != 0)
+        {
+            for (i = 0u; i < XFER; i++) { g_spi_dbg_tx[i] = tx[i]; }
+            g_spi_dbg_n   = n;
+            g_spi_dbg_hst = (uint32_t)hst;
+            g_spi_dbg_ec  = (uint32_t)s_hspi.ErrorCode;
+            g_spi_dbg_txc = (uint32_t)s_hspi.TxXferCount;
+            g_spi_dbg_rxc = (uint32_t)s_hspi.RxXferCount;
+            g_spi_dbg_sr  = (uint32_t)SPI1->SR;
+            g_spi_dbg_rx0 = (uint32_t)rx[0];
+            g_spi_dbg_txn++;
+        }
         {
             uint32_t tx_us = (uint32_t)(DWT->CYCCNT - t_tx) / (SystemCoreClock / 1000000u);
             g_spi_tx_us_last = tx_us;
@@ -422,6 +511,9 @@ void spi_link_poll(uint32_t now_ms)
             {
                 g_spi_healthy = 1;
                 g_spi_recover_n++;
+                s_cmdtr_at_prog = g_spi_cmd_tr_n;   /* 自愈计时重新起算 */
+                s_rx_prog_ms    = now_ms;
+                s_rx_prog_bytes = g_spi_rx_bytes;
             }
         }
         else
@@ -433,6 +525,7 @@ void spi_link_poll(uint32_t now_ms)
 
         /* ---- 解从机下行：data_len 权威，忽略填充 ---- */
         dlen = (uint32_t)(rx[1] | (rx[2] << 8));
+        if (had_cmd != 0) { g_spi_dbg_dlen = dlen; g_spi_dbg_rx0 = (uint32_t)rx[0]; }
         if (dlen > 0u && dlen <= (XFER - 3u))
         {
             uart_link_feed(rx + 3u, dlen);

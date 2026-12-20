@@ -34,7 +34,12 @@ _KEYS = ["g_bt_sess", "g_bt_chunks", "g_bt_bytes", "g_bt_err", "g_bt_rc",
          "g_bt_fs_rc", "g_bt_ms", "g_bt_get_n", "g_bt_get_to", "g_cmd_btf_rs",
          "g_cmd_btf_rc", "g_cmd_tx", "g_spi_rx_bytes", "g_spi_healthy",
          "g_spi_alive_tx_n", "g_spi_tx_n", "g_spi_cmd_drop", "g_uart_rx_bytes",
-         "g_net_btf_state", "g_bt_recv_req"]
+         "g_net_btf_state", "g_bt_recv_req",
+         # R11-05 板端采样对账：g_spi_tx_bytes = 入环命令字节（判断"命令有没有进环"），
+         # degrade/recover = 链路是否降级过（失败期若降级则命令会走 UART 回退）
+         # g_spi_cmd_tr_n = 带 tx[0]=0x01 真正上过线的事务数；g_cmd_fb_n = 走 UART8 回退的帧数
+         "g_spi_tx_bytes", "g_spi_degrade_n", "g_spi_recover_n", "g_spi_miss_n",
+         "g_spi_cmd_tr_n", "g_cmd_fb_n", "g_spi_err", "g_spi_heal_n"]
 
 _ERR = {0: "NONE", 1: "OPEN(被拒)", 2: "OPEN_TO(没人应)", 3: "SINK", 4: "WRITE",
         5: "STALL", 6: "BADSEQ"}
@@ -116,11 +121,13 @@ def main():
             stats["other"] += 1
             tag = "  ★ 其它失败"
 
-        print("[%2d] err=%-14s rc=%-4d fs=%d ms=%-5d 块=%d cmdTx=+%d sess=+%d "
-              "aliveTx=+%d rxb=+%d cmdDrop=+%d spi_healthy=%d%s"
+        print("[%2d] err=%-14s rc=%-4d fs=%d ms=%-5d 块=%d cmdTx=+%d txBytes=+%d cmdTr=+%d fb=+%d spierr=+%d heal=+%d "
+              "sess=+%d aliveTx=+%d rxb=+%d cmdDrop=+%d deg=+%d rec=+%d miss=+%d spi_healthy=%d%s"
               % (ri, _ERR.get(err, err), rc, fs, ms, chunks, d("g_cmd_tx"),
-                 d("g_bt_sess"), d("g_spi_alive_tx_n"), d("g_spi_rx_bytes"),
-                 d("g_spi_cmd_drop"), d1["g_spi_healthy"], tag))
+                 d("g_spi_tx_bytes"), d("g_spi_cmd_tr_n"), d("g_cmd_fb_n"), d("g_spi_err"),
+                 d("g_spi_heal_n"), d("g_bt_sess"), d("g_spi_alive_tx_n"),
+                 d("g_spi_rx_bytes"), d("g_spi_cmd_drop"), d("g_spi_degrade_n"),
+                 d("g_spi_recover_n"), d("g_spi_miss_n"), d1["g_spi_healthy"], tag))
         if seen is not None:
             print("      （等待期内先看到 err=%s，最终 err=%s）" % (_ERR.get(seen, seen),
                                                                     _ERR.get(err, err)))

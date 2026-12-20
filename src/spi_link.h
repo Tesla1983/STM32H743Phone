@@ -76,6 +76,11 @@ extern volatile uint32_t g_spi_hz;         /* 换算出的实际 SCK Hz */
 extern volatile uint32_t g_spi_tx_n;       /* 已跑事务数 */
 extern volatile uint32_t g_spi_rx_bytes;   /* 从机下行收到并喂给解析层的字节数 */
 extern volatile uint32_t g_spi_tx_bytes;   /* 命令环里已发出的字节数（去往从机） */
+extern volatile uint32_t g_spi_cmd_tr_n;   /* 带 tx[0]=0x01 真正上过线的事务数（R11-05 根因判别） */
+/* R11-05 冻结取证（2026-12-20）：末次带命令事务的 tx 全文 + HAL 结束态 + SPI1->SR */
+extern volatile uint32_t g_spi_dbg_txn, g_spi_dbg_n, g_spi_dbg_hst, g_spi_dbg_ec;
+extern volatile uint32_t g_spi_dbg_txc, g_spi_dbg_rxc, g_spi_dbg_sr, g_spi_dbg_dlen, g_spi_dbg_rx0;
+extern volatile uint8_t  g_spi_dbg_tx[64];
 extern volatile uint32_t g_spi_irq_level;  /* ready(PC0) 最近电平 */
 extern volatile int      g_spi_last_code;  /* 最近一次事务结果：0=有数据收到 >0=空  <0=硬件错 */
 /* 追"从机收到 trans_len=0 空事务"用（2026-10-10）：主机 HAL 传输失败的笔数与首个失败码。
@@ -111,6 +116,7 @@ extern volatile uint32_t g_spi_recover_n;      /* 恢复次数 */
 extern volatile uint32_t g_spi_degrade_ms;     /* 最近一次降级时的 now_ms（0=未降级过） */
 extern volatile uint32_t g_spi_last_alive_ms;  /* 最近一次收到存活位的 now_ms */
 extern volatile uint32_t g_spi_cmd_drop;       /* 降级时丢弃的未发命令字节 */
+extern volatile uint32_t g_spi_heal_n;         /* R11-05 冻结自愈触发次数（静默-探测循环） */
 extern volatile uint32_t g_spi_sim_dead;       /* SWD 测试钩子：写 1 模拟对端失联；写 0 恢复 */
 
 #endif /* SPI_LINK_H */
