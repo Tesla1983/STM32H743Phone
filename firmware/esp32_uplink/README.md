@@ -187,12 +187,32 @@ python tools/monitor.py --seconds 20
 | `CONFIG_UPLINK_GEOIP_URL` | `ip-api.com`（HTTP，zh-CN） | 归属地查询接口；需返回 JSON 的 `status`/`city` 字段 |
 | `CONFIG_UPLINK_GEOIP_TIMEOUT_MS` | `5000` | 开机只查一次，超时后立即走回退 |
 
-改配置**请改 `sdkconfig.defaults`**，不要改 `sdkconfig`——后者是生成物，
-重跑 CMake 会被覆盖。
+改配置**请改 `sdkconfig.defaults`**（公共默认值）或本地私有的
+`sdkconfig.defaults.local`（凭据），不要改 `sdkconfig`——后者是生成物，重跑 CMake 会被覆盖。
 
-> 🔒 `sdkconfig.defaults` 已用占位符，**不含真实凭据**（真实值只在本地 `sdkconfig`，
-> 已被 gitignore；或自建私有的 `sdkconfig.defaults.local` 并加入 `.gitignore`）。
-> 若要推到公开仓库，确认 `git grep` 搜不到明文密码即可。
+### WiFi 凭据（本地私有，不入库）
+
+`sdkconfig.defaults` 里是占位符 `YOUR_WIFI_SSID` / `YOUR_WIFI_PASSWORD`。
+真实凭据写在 **`sdkconfig.defaults.local`**（已被 `.gitignore` 忽略，确认 `git status`
+/ `git grep` 里看不到）：
+
+```ini
+CONFIG_ESP_WIFI_SSID="<你的 SSID>"
+CONFIG_ESP_WIFI_PASSWORD="<密码>"
+```
+
+`tools/build.sh` 与 `tools/flash.sh` 会自动设
+`SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.local"`（绝对路径）：
+
+- 若已有 `sdkconfig` 仍是占位 SSID → 自动挪到 `sdkconfig.old`，按两份 defaults 重新生成；
+- 若编译产物 `build/config/sdkconfig.h` 仍是 `YOUR_WIFI_SSID` → **构建脚本以退出码 2
+  失败**并说明原因（不允许"烧进去才发现连不上"）。
+
+> ⚠ 2026-12-20 实测事故：`sdkconfig` 重新生成后占位 SSID 编进固件，ESP32 每 8 s
+> `连接断开: reason=201 NO_AP_FOUND`，`$WD`/`$DT` 永不产生 ⇒ STM32 桌面天气卡片
+> 一直显示「等待天气」。排查入口：ESP32 串口日志的 `目标 SSID` 是否为
+> `YOUR_WIFI_SSID`、是否有 `reason=201`；或 SWD 读 `g_net_wd_pkts` /
+> `g_net_dt_pkts` 是否恒 0（`g_cmd_rx` 仍正常上涨 = 命令通道通、只是对端没联网）。
 
 ---
 
@@ -278,7 +298,8 @@ python tools/monitor.py --seconds 20
 - **信号偏弱**：RSSI 常年 -78 ~ -89 dBm，位于该 AP 覆盖边缘。
   日后掉线应优先排查距离与遮挡，而不是改固件。
 - **无内置 USB-JTAG 调试**：该板是 CH340 外置 USB-UART 桥，只能靠串口日志。
-- **WiFi 密码明文**存在 `sdkconfig.defaults`，这是本工程的已知属性；
-  公开仓库前需迁移到不入库的本地文件。
+- **WiFi 密码明文**只存在本地、被 gitignore 的 `sdkconfig.defaults.local`
+  （2026-12-20 起 `sdkconfig.defaults` 仅保留占位符）；公开仓库前确认
+  `git grep` 搜不到明文密码即可。
 - **重连上限默认为无限**（`CONFIG_ESP_MAXIMUM_RETRY=0`）。
   若目标 AP 永久消失，设备会持续以 8 s 间隔重试，这是有意设计（家用场景 AP 会回来）。
