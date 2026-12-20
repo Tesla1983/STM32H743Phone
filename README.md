@@ -4,7 +4,7 @@
 
 将国产 GUI 库 [YMGUI](https://github.com/Yao-Mi/YMGUI) 移植到一块 STM32H743VIT6 小系统板，运行其自带的中文手机 Shell（`project_Demo/phone_shell`）：320×480 并口屏 + 电容触摸 + 16 MB QSPI Flash + 外挂 **ES8311 音频编解码器** + 外挂 **ESP32 网络/蓝牙协处理器**，裸机（无 RTOS），CMake + GCC 构建，主体功能已上板实测。
 
-项目详情见 [`docs/`](docs/)（排针对照 `docs/HEADER_PINOUT.md`、硬件图 `docs/hw_ref/`、改进清单 `docs/IMPROVEMENT_BACKLOG.md`、ESP32 链路协议 `docs/ESP32_LINK_PROTOCOL.md`）；开发过程叙事见 [`docs/DEVELOPMENT_LOG.md`](docs/DEVELOPMENT_LOG.md)。
+项目详情见 [`docs/`](docs/)（排针对照 `docs/HEADER_PINOUT.md`、硬件图 `docs/hw_ref/`、改进清单 `docs/IMPROVEMENT_BACKLOG.md`、ESP32 链路协议 `docs/ESP32_LINK_PROTOCOL.md`、R11 审计摘要 `docs/R11_AUDIT_BRIEF.md`）；开发过程叙事见 [`docs/DEVELOPMENT_LOG.md`](docs/DEVELOPMENT_LOG.md)。
 
 ---
 

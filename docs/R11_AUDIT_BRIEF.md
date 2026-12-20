@@ -1,20 +1,23 @@
-# R11 审计摘要（一页）— R11-04 / R11-05（2026-12-20，二轮定稿）
+# R11 审计摘要（一页）— R11-04 / R11-05 + 后续修复（2026-12-20，三轮）
 
 > 给远程 AI 审计团队的**可复核结论页**。细节见 `docs/ESP32_RADIO_BT_FILE_PLAN.md` §9.5、
-> `docs/IMPROVEMENT_BACKLOG.md` R11-04/R11-05。
+> `docs/IMPROVEMENT_BACKLOG.md` R11-04/R11-05/R12-01/R12-02、
+> `firmware/esp32_uplink/README.md`（WiFi 凭据与「等待天气」排查）。
 > **结论口径**：R11-04 ✅ 闭环；R11-05 的**卡死/坏块判死已修**（一轮），**残留 OPEN_TO 已定位 + 固件自动自愈**
-> （二轮）。所有数字为上板实测（可复跑命令在文末）。
+> （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
+> R12-02 桌面 4° 度符号位置 ✅ 微调并上板。所有数字为上板实测（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
 
 | 项 | 值 |
 |---|---|
-| 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮修复）、`3fec958`（本文件初版） |
-| 本轮 commit | 见仓库 `HEAD`（提交信息：`fix(reliability): R11-05 命令通道 9 字节截断冻结 —— 取证 + 自动自愈`） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `c98830e9c10974801537bebc902d470000dd8740f0fbf9741f01533d07d45197`（1,736,832 B，FLASH 82.82%） |
-| STM32 ELF | sha256 `6520c03bc12b9052ba50cee2058a77b409282e7953bac48a25062daa55bc4277` |
-| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,616 B，ESP-IDF v6.1；本轮给 `spi_link.c` 加了板端采样量） |
-| 板上一致性 | STM32/ESP32 均已重新烧录；`ci/check_firmware_hash.py` 2/2 |
+| 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
+| 本轮 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号 + 参考哈希） |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02`（1,736,864 B，FLASH 82.82%，heap0 37,112 B） |
+| STM32 ELF | sha256 `54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931` |
+| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,616 B，sha256 `72e02d79…`；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算，产物哈希不同） |
+| 板上一致性 | STM32 `ci/check_firmware_hash.py` 2/2 PASS；ESP32 已重烧（COM7，`Hash of data verified`） |
+| CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
 
@@ -69,13 +72,52 @@
 - 一轮被否证的 4 条假设（A 通道切换漏翻 / B 响应双发 / C ABORT 丢失 / D SWD 干扰）保留为历史；
   新证据解释：失败窗里从机没解析出命令（9 字节截断），所以那些路径"没触发"。
 
-## 三、回归证据（可复跑）
+## 三、R11 之后的修复（2026-12-20，R12）
 
-`bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同）；
-`ci/check_build_inputs.py` 2/2；`ci/check_size_budget.py stm32 ...` PASS（FLASH 82.82%）；
-`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2。
+### 3.1 R12-01 天气卡片一直「等待天气」→ ESP32 编进占位 WiFi 凭据（✅ 闭环，commit `6bc99b5`）
+
+- **现象**：桌面天气卡片固定显示「等待天气」，时间未同步。
+- **定位（实测证据）**：
+  - ESP32 日志：开机扫描可见 `ChinaNet-RdU7`（ch=4、rssi=-60），但 `目标 SSID = "YOUR_WIFI_SSID"`；
+    每 8 s `连接断开: reason=201 | NO_AP_FOUND`（已重连 780+ 次）；
+    每次 `$?WEA` 都回 `收到天气请求，但 WiFi 未连接 → 不受理`。
+  - STM32 侧 SWD：`g_cmd_tx=78 / g_cmd_rx=48`（命令通道正常），但 `g_net_wd_pkts=0`、
+    `g_net_dt_pkts=0`、`g_net_code=-1` ⇒ 对端没联网，`$WD/$DT` 从未产生；不是 STM32 UI/解析 bug。
+- **根因**：`sdkconfig` 是 gitignore 的生成物，某次重建后只按 `sdkconfig.defaults` 生成，
+  WiFi SSID/密码为占位符 `YOUR_WIFI_SSID` / `YOUR_WIFI_PASSWORD`，构建无任何报错。
+- **修法**：
+  - 真实凭据放本地私有的 `firmware/esp32_uplink/sdkconfig.defaults.local`（已被 `.gitignore` 忽略）；
+  - `tools/build.sh` / `tools/flash.sh` 自动设
+    `SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.local"`（`cygpath -m` 转原生 Windows 路径）；
+    `sdkconfig` 仍为占位凭据则自动挪到 `sdkconfig.old` 重新生成；
+  - 构建产物 `build/config/sdkconfig.h` 仍是 `YOUR_WIFI_SSID` ⇒ **脚本退出码 2** 并打印原因；
+  - 同步 `firmware/esp32_uplink/README.md`、`sdkconfig.defaults` 注释（含「等待天气」排查入口）。
+- **验证**：重烧 COM7 后 4.7 s 连上 `ChinaNet-RdU7`（IP 192.168.1.5），NTP 校时成功，
+  推送「柳州 4.6℃ 晴 / 高 11℃ / 低 3℃ / 湿度 67%」；
+  STM32：`g_net_dt_pkts 0→3→21`、`g_net_wd_pkts 0→1→4`、`g_net_code=0`、`g_city_ok=3`、`g_spi_heal_n=0`；
+  抓屏确认卡片真实数据。
+
+### 3.2 R12-02 桌面天气卡片 `4°` 度符号位置微调（✅ 上板，commit `f82c6b9`）
+
+- **问题**：`°`（U+00B0）不在 ASCII 字模内，`PhoneUI_draw_text` 用 16px `YMGUI_Font_Default`
+  按 `(行高-16)/2` 垂直居中；display 大字模（66px 行高）下圆圈落在数字腰部
+  （板上实测：大「4」墨迹 y 181..218，圆圈 y 194..197，水平墨迹间距 3px）。
+- **修法（`third_party/YMGUI/project_Demo/phone_shell/phone_ui.c`）**：非 ASCII 回退字形里
+  `cp==0xB0 && large==1` 时 `fy-=9 / fx-=1` ⇒ 圆圈 y 185..188（数字顶下 4px）、与数字墨迹间距 2px；
+  其它字号（底部「高 11° 低 3°」）与其它非 ASCII 字形不动；天气 App 大温度同步受益。
+- **宿主预览开关**：`host_check/host_board_stub.c` 加 `HOST_WX_PREVIEW=1`（默认不设 = 原空态，
+  CI 的 13 张确定性截图不受影响）——改 UI 先宿主渲染审核、再上板。
+- **验证**：宿主 `ci_check_host.sh`：`selftest OK`、13/13 raw565 两遍逐字节一致；probe-rs 烧录 +
+  复位：`g_fault=0 / g_shell_rc=0`、SPI healthy、heal 0；板上抓屏：时间 17:00、12月20日 星期日、
+  柳州市 更新 16:59、`4°` 圆圈位于数字右上角、晴 高 11° 低 3°。参考哈希随之更新（规则 a）。
+
+## 四、回归证据（可复跑）
+
+`bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同，最新 3.2 后复跑通过）；
+`ci/check_build_inputs.py` 2/2；`ci/check_size_budget.py stm32 build/ymgui-h743.elf build/ymgui-h743.bin`
+PASS（FLASH 82.82%）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2（`acaa8717… / 54683da0…`）。
 
 **诊断工具**：`tools/r11_open_freeze_probe.py`（离线复现器）、`tools/r11_bt_open_stress.py`（含新对账量
 `cmdTr/txBytes/fb/spierr/heal`）、`tools/r11_bt_session_soak.py`、`tools/r11_wedge_evidence.py`、
-`firmware/esp32_uplink/tools/esp_live_log.py`。
+`firmware/esp32_uplink/tools/esp_live_log.py`；`firmware/esp32_uplink/tools/build.sh|flash.sh`（凭据叠加/占位闸门）。
 **方法论纪律**：先测量后定性；否证即回退；结论只用可数证据。
