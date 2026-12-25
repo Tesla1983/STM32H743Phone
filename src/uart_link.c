@@ -985,14 +985,12 @@ int uart_link_cmd_ex(const char* type, const char* body, uint32_t* seq_slot)
         return -1;
     g_cmd_tx++;
     /* SPI 已在线时，命令走 SPI 命令环（由 spi_link_poll 在事务里发出）；
-     * 降级/SPI 不可用时退回 UART8 阻塞发送（物理回退通道 PE1/PE0）。 */
-    if (spi_link_active())
-        (void)spi_link_cmd_enqueue(out);
-    else
-    {
-        g_cmd_fb_n++;
-        (void)uart_link_send(out);  /* 阻塞轮询，短帧 <20 字节 ⇒ ~0.2 ms @921600 */
-    }
+     * 整条入队失败（环满返回 -1）或降级/SPI 不可用时退回 UART8 阻塞发送
+     * （物理回退通道 PE1/PE0）。审计 P2：绝不把半截命令当发送成功返回。 */
+    if (spi_link_active() && spi_link_cmd_enqueue(out) >= 0)
+        return n;
+    g_cmd_fb_n++;
+    (void)uart_link_send(out);  /* 阻塞轮询，短帧 <20 字节 ⇒ ~0.2 ms @921600 */
     return n;
 }
 

@@ -14,7 +14,7 @@
 #include "esp_spp_api.h"
 
 #include "bt_radio.h"     /* BT_DEV_NAME / bt_radio_set_visible */
-#include "bt_file.h"      /* bt_file_push / set_peer_connected */
+#include "bt_file.h"      /* bt_file_spp_push / bt_file_spp_peer_event */
 
 static const char *TAG = "bt_spp";
 
@@ -36,10 +36,11 @@ volatile uint32_t g_spp_err;
  * ---------------------------------------------------------------------------
  * ⚠ IDF 官方头里明确建议："收到 DATA_IND 时把数据缓存起来，交给低优先级任务去
  *   处理，不要在这个回调里直接干重活"。
- *   这里直接调 bt_file_push() 是**刻意的**：它只往环形缓冲里拷字节（一次临界区），
- *   不做任何阻塞 I/O —— 比"再起一个队列 + 一个任务"少一层拷贝和一次调度。
- *   坏处是环满时这一段会丢字节（计在 g_btf_overrun 里），但环有 16 KB、主机
- *   持续拉取，正常不会满；真满了也应当在协议层看到 overrun 而不是静默丢。
+ *   2026-12-25 审计 P1 后，本回调**只**把原始字节拷进 bt_file 的 SPP ingress 环
+ *   （bt_file_spp_push）并投递连接事件（bt_file_spp_peer_event）：不解析 YMFILE 头、
+ *   不改 s_state/s_name/s_size/s_recv，也不打业务日志。文件会话状态由 uplink_cmd
+ *   任务在 bt_file_poll() 中独占消费，避免 Bluedroid BTC 任务与命令任务跨核竞争。
+ *   ingress 环满时丢字节计在 g_btf_spp_drop（可由 ESP32 日志观察），不静默丢。
  * ------------------------------------------------------------------------- */
 static void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param)
 {
@@ -57,7 +58,7 @@ static void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param)
             s_handle = param->srv_open.handle;
             s_conn   = true;
             g_spp_opens++;
-            bt_file_set_peer_connected(true);
+            bt_file_spp_peer_event(true);
             ESP_LOGI(TAG, "对端已连接（handle=%lu），可以发文件了",
                      (unsigned long)s_handle);
         } else {
@@ -70,14 +71,14 @@ static void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param)
         /* 文件数据本体。len 是这一包的字节数（受 SPP MTU 限制，约 990）。 */
         g_spp_last_len = param->data_ind.len;
         g_spp_rx      += param->data_ind.len;
-        (void)bt_file_push(param->data_ind.data, param->data_ind.len);
+        (void)bt_file_spp_push(param->data_ind.data, param->data_ind.len);
         break;
 
     case ESP_SPP_CLOSE_EVT:
         s_conn   = false;
         s_handle = 0;
         g_spp_closes++;
-        bt_file_set_peer_connected(false);
+        bt_file_spp_peer_event(false);
         ESP_LOGI(TAG, "对端已断开（async=%d）", (int)param->close.async);
         break;
 

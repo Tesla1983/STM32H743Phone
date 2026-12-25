@@ -42,16 +42,34 @@ static const char *TAG = "bt_file";
  * 不会误判。⇒ 只有在"缓冲空 + 2 s 没新字节"时才判收全，两个条件互相兜底。 */
 #define BF_EOF_IDLE_MS   2000u
 
+/* ---- SPP ingress 环（Bluedroid 回调 → uplink_cmd 任务）---------------------
+ * 回调只把原始字节拷进来，不解析头、不碰会话状态（2026-12-25 审计 P1）：
+ *   s_spp_head 仅回调写，s_spp_tail 仅命令任务写，双方同在 s_spp_mux 下访问。
+ * 2048 B：实测 SPP 吞吐 ~16 KB/s（bt_file_check 102198 B / 6167 ms），命令任务
+ * ≤50 ms 轮询 ⇒ 一拍约 0.8 KB，留 ~2.5× 余量；超限时计 g_btf_spp_drop 而不是静默丢。
+ * ESP32 DRAM 余量也紧（见 SIZE_BUDGET.md），故 ingress 环取 2 KB 而非 4 KB。
+ * 数据进入 16 KB 解析环前由命令任务统一消费，故 s_ring 的 head/tail 由命令任务
+ * 独占，不再与回调共享。 */
+#define BF_SPP_CAP   2048u
+#define BF_SPP_MASK  (BF_SPP_CAP - 1u)
+static uint8_t           s_spp_ring[BF_SPP_CAP];
+static volatile uint32_t s_spp_head;
+static volatile uint32_t s_spp_tail;
+static portMUX_TYPE      s_spp_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint8_t  s_peer_evt;       /* 0=无事件 1=已连接 2=断开；回调单写 */
+
 static uint8_t           s_ring[BF_RING_CAP];
-static volatile uint32_t s_head;          /* 写（SPP 回调 / 自测源） */
-static volatile uint32_t s_tail;          /* 读（bt_file_take） */
+static volatile uint32_t s_head;          /* 写（命令任务：consume_spp / 自测源） */
+static volatile uint32_t s_tail;          /* 读（命令任务：bt_file_take） */
 static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* 会话状态。**计数与状态位都在临界区或单写者下更新**：
- *   · Bluedroid 回调任务：bt_file_push / set_peer_connected
- *   · uplink_cmd 命令任务：take / state / name / open / abort
- * 标量读写是原子的（32 位对齐），名字只在会话开启时写一次，所以不加锁；
- * 环形缓冲的 head/tail 才进临界区。 */
+/* 会话状态：**uplink_cmd 命令任务是唯一所有者**（2026-12-25 审计 P1）。
+ *   · Bluedroid 回调任务：只调 bt_file_spp_push / bt_file_spp_peer_event，
+ *     仅写 ingress 环与 s_peer_evt，不读写下列任何会话状态；
+ *   · uplink_cmd 命令任务：bt_file_poll（消费 ingress + 头解析 + 收尾判定）、
+ *     open / abort / take / get_chunk / state / name / size / recv。
+ * 因此 s_state / s_name / s_size / s_recv / s_last_rx_ms 等无需逐字段加锁，
+ * 临界区只保护双任务共享的 ingress 环 head/tail 与 s_peer_evt。 */
 static volatile int      s_state;
 static char              s_name[BF_NAME_MAX];
 static volatile uint32_t s_size;
@@ -77,6 +95,9 @@ static int      s_test_hdr_sent;
 /* 最大一行 = 1024 px × 3 B = 3072（行已 4 字节对齐，无需额外余量） */
 static uint8_t  s_rowbuf[BF_MAX_W * 3u];
 
+volatile uint32_t g_btf_spp_rx;
+volatile uint32_t g_btf_spp_drop;
+volatile uint32_t g_btf_spp_consume;
 volatile uint32_t g_btf_rx_bytes;
 volatile uint32_t g_btf_tx_bytes;
 volatile uint32_t g_btf_overrun;
@@ -263,34 +284,78 @@ static int header_feed(uint8_t c)
 }
 
 /* ---------------------------------------------------------------------------
- * 收到的字节统一入口（SPP 回调调用）
+ * SPP 回调侧入口（Bluedroid 任务）：只拷原始字节 + 投递连接事件
  * ------------------------------------------------------------------------- */
-size_t bt_file_push(const uint8_t *data, size_t len)
+size_t bt_file_spp_push(const uint8_t *data, size_t len)
 {
     if (data == NULL || len == 0u) {
         return 0u;
     }
+    size_t w = 0u;
+    portENTER_CRITICAL(&s_spp_mux);
+    for (; w < len; w++) {
+        uint32_t next = (s_spp_head + 1u) & BF_SPP_MASK;
+        if (next == s_spp_tail) {
+            break;                       /* ingress 满 */
+        }
+        s_spp_ring[s_spp_head] = data[w];
+        s_spp_head = next;
+    }
+    portEXIT_CRITICAL(&s_spp_mux);
+    g_btf_spp_rx += (uint32_t)w;
+    if (w < len) {
+        g_btf_spp_drop += (uint32_t)(len - w);
+    }
+    return w;
+}
+
+void bt_file_spp_peer_event(bool on)
+{
+    portENTER_CRITICAL(&s_spp_mux);
+    s_peer_evt = on ? 1u : 2u;
+    portEXIT_CRITICAL(&s_spp_mux);
+}
+
+/* ---------------------------------------------------------------------------
+ * 命令任务侧消费：原始字节 → 头部解析 → 16 KB 数据环
+ * ------------------------------------------------------------------------- */
+static void bt_file_consume_spp(void)
+{
+    uint8_t buf[256];
+    size_t n = 0u;
+
+    portENTER_CRITICAL(&s_spp_mux);
+    while (n < sizeof(buf) && s_spp_tail != s_spp_head) {
+        buf[n++] = s_spp_ring[s_spp_tail];
+        s_spp_tail = (s_spp_tail + 1u) & BF_SPP_MASK;
+    }
+    portEXIT_CRITICAL(&s_spp_mux);
+    if (n == 0u) {
+        return;
+    }
+    g_btf_spp_consume += (uint32_t)n;
+
+    /* 无活动会话：整体丢弃，避免上一会话残留污染新会话 */
     if (s_state != BT_FILE_WAIT && s_state != BT_FILE_RECV) {
-        return 0u;                       /* 没有会话：整体丢弃 */
+        return;
     }
 
     size_t off = 0u;
-    while (off < len && header_feed(data[off])) {
-        off++;                           /* 这个字节被文件头吃掉 */
+    while (off < n && s_in_header) {
+        if (header_feed(buf[off])) {
+            off++;                       /* 这个字节被文件头吃掉 */
+        } else {
+            break;                       /* 头已结束，该字节是正文 */
+        }
     }
-    if (s_in_header) {
-        return off;                      /* 头还没结束，剩下的等下一包 */
-    }
-
-    if (off < len) {
-        size_t want = len - off;
-        size_t got;
+    if (off < n) {
+        size_t want = n - off;
         /* 手机还在发 ⇒ 刷新"最后收到字节"的时刻。
-         * ⚠ 这里**不管 got 是否为 0**都刷新：got==0 表示缓冲满、手机被流控卡住，
+         * ⚠ 不管 got 是否为 0 都刷新：got==0 表示缓冲满、手机被流控卡住，
          *   那也是"手机仍在发送中"，绝不能因此判文件发完了（缓冲满时下面的
          *   "环已排空"判据本来也不成立，两处互相兜底）。 */
         s_last_rx_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        got = ring_push_locked(data + off, want);
+        size_t got = ring_push_locked(buf + off, want);
         s_recv += (uint32_t)got;
         g_btf_rx_bytes += (uint32_t)got;
         if (got < want) {
@@ -300,7 +365,6 @@ size_t bt_file_push(const uint8_t *data, size_t len)
             s_state = BT_FILE_RECV;
         }
     }
-    return off + ((off < len) ? (len - off) : 0u);
 }
 
 /* ---------------------------------------------------------------------------
@@ -352,10 +416,22 @@ static void bt_file_eof_check(void)
 
 void bt_file_poll(void)
 {
+    /* 会话状态唯一所有者 = 调用本函数的 uplink_cmd 任务：
+     * 应用 SPP 回调投递的连接事件，再把 ingress 环里的原始字节统一解析/入数据环。 */
+    uint8_t evt;
+    portENTER_CRITICAL(&s_spp_mux);
+    evt = s_peer_evt;
+    s_peer_evt = 0u;
+    portEXIT_CRITICAL(&s_spp_mux);
+    if (evt != 0u) {
+        s_peer = (evt == 1u);
+    }
+
     if (s_test_on == 0) {
-        /* 真实 SPP 会话：数据由回调推进，但"文件发完了没有"得靠这里的心跳来判。
+        /* 真实 SPP 会话：回调只收字节，头部解析、数据环与"文件发完了没有"全在这里。
          * ⚠ 本函数由命令任务每 ≤50 ms 调一次（uart_read_bytes 超时 50 ms），
          *   频率足够，不需要另外起定时器。 */
+        bt_file_consume_spp();
         bt_file_eof_check();
         return;
     }
@@ -399,6 +475,11 @@ static void session_reset(void)
     s_head = 0u;
     s_tail = 0u;
     portEXIT_CRITICAL(&s_mux);
+    /* 丢弃 SPP ingress 环里可能残留的上一会话字节（回调仍可按 s_spp_mux 安全写入）。 */
+    portENTER_CRITICAL(&s_spp_mux);
+    s_spp_head = 0u;
+    s_spp_tail = 0u;
+    portEXIT_CRITICAL(&s_spp_mux);
     s_state   = BT_FILE_IDLE;
     s_name[0] = '\0';
     s_size    = 0u;
@@ -414,7 +495,7 @@ static void session_reset(void)
     s_has_last  = 0;
     s_last_len  = 0u;
     /* 空闲计时的起点取"会话开启"这一刻 ⇒ 裸流在未收到任何字节前（s_recv==0）
-     * 不会误判收全；收到第一字节后由 bt_file_push 接管刷新。 */
+     * 不会误判收全；收到第一字节后由 bt_file_consume_spp 接管刷新。 */
     s_last_rx_ms = (uint32_t)(esp_timer_get_time() / 1000);
 }
 

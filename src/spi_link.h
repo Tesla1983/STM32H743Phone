@@ -65,8 +65,9 @@ void spi_link_poll(uint32_t now_ms);
  * uart_link_cmd 据此决定命令走 SPI 还是 UART8 回退。 */
 int  spi_link_active(void);
 
-/* 把一条命令（已组好帧、含 \r\n）的字节入队，等 spi_link_poll 在事务里发出。
- * 返回实际入队的字节数（环满则截断）。 */
+/* 把一条命令（已组好帧、含 \r\n）**整条**入队，等 spi_link_poll 在事务里发出。
+ * 返回入队字节数（>0 成功，0 空串），空间不足时整条拒绝并返回 -1（计 g_spi_ring_full_n），
+ * 绝不写入半截命令；调用方据此改走 UART8 回退（2026-12-25 审计 P2）。 */
 int  spi_link_cmd_enqueue(const char* text);
 
 /* ---- 诊断量（全部 volatile，供 probe-rs 与 tools 下的 py 脚本直接读）---- */
@@ -77,6 +78,7 @@ extern volatile uint32_t g_spi_tx_n;       /* 已跑事务数 */
 extern volatile uint32_t g_spi_rx_bytes;   /* 从机下行收到并喂给解析层的字节数 */
 extern volatile uint32_t g_spi_tx_bytes;   /* 命令环里已发出的字节数（去往从机） */
 extern volatile uint32_t g_spi_cmd_tr_n;   /* 带 tx[0]=0x01 真正上过线的事务数（R11-05 根因判别） */
+extern volatile uint32_t g_spi_ring_full_n;/* 命令环空间不足、整条拒绝的次数（审计 P2，正常恒 0） */
 /* R11-05 冻结取证（2026-12-20）：末次带命令事务的 tx 全文 + HAL 结束态 + SPI1->SR */
 extern volatile uint32_t g_spi_dbg_txn, g_spi_dbg_n, g_spi_dbg_hst, g_spi_dbg_ec;
 extern volatile uint32_t g_spi_dbg_txc, g_spi_dbg_rxc, g_spi_dbg_sr, g_spi_dbg_dlen, g_spi_dbg_rx0;

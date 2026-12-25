@@ -48,6 +48,9 @@ volatile uint32_t g_spi_tx_bytes   = 0;
  *   （CFSR=0x400 IMPRECISE / HFSR FORCED / g_shell_rc 停 99，正是 ld 注释里记过的那条路）。 */
 #define SPI_DBG_BSS __attribute__((used, section(".bss_sram2"), aligned(8)))
 SPI_DBG_BSS volatile uint32_t g_spi_cmd_tr_n  = 0;
+/* 2026-12-25 审计 P2：整条命令原子入队时因环空间不足而整条拒绝的次数
+ * （正常应恒为 0；>0 说明上层触发了 UART8 回退，避免半截命令上 SPI）。 */
+SPI_DBG_BSS volatile uint32_t g_spi_ring_full_n = 0;
 /* R11-05 冻结取证（2026-12-20 二版）：末次"带命令事务(tx[0]=0x01)"的 tx 缓冲副本 +
  * HAL 结束态。冻结期读这里：① tx 是否含整帧（排除"环里本来就缺尾"）；
  * ② HAL 返回/ErrorCode/TxXferCount/RxXferCount；③ SPI1->SR（UDR/OVR/EOT 位）。
@@ -303,22 +306,32 @@ static SPI_DBG_BSS uint32_t s_rx_prog_ms;
 static SPI_DBG_BSS uint32_t s_rx_prog_bytes;
 static SPI_DBG_BSS uint32_t s_cmdtr_at_prog;
 
+/* 整条命令**原子入队**（2026-12-25 审计 P2）：
+ * 入队前一次性检查整条命令所需空间；空间不足则整条拒绝（返回 -1、g_spi_ring_full_n++），
+ * 绝不把前 n 字节塞进环而丢掉后半截 —— 从机按 '\r\n' 组帧，半截命令会被当成截断帧，
+ * 且调用方原本误以为整条已发出。调用方 uart_link_cmd_ex 据此改走 UART8 回退。
+ * 环空/满用 (head - tail) & MASK 判定，预留 1 格区分满与空。 */
 int spi_link_cmd_enqueue(const char* text)
 {
-    int n = 0;
     if (text == NULL)
         return 0;
-    for (const char* p = text; *p != 0; ++p)
+    uint32_t len = (uint32_t)strlen(text);
+    if (len == 0u)
+        return 0;
+    uint32_t used  = (s_cmd_head - s_cmd_tail) & CMD_RING_MASK;
+    uint32_t avail = CMD_RING_CAP - 1u - used;
+    if (len > avail)
     {
-        uint32_t next = (s_cmd_head + 1u) & CMD_RING_MASK;
-        if (next == s_cmd_tail)
-            break;                  /* 环满：丢弃（命令都很短，极少发生） */
-        s_cmd_ring[s_cmd_head] = (uint8_t)(*p);
-        s_cmd_head = next;
-        n++;
+        g_spi_ring_full_n++;
+        return -1;
     }
-    g_spi_tx_bytes += (uint32_t)n;
-    return n;
+    for (uint32_t i = 0u; i < len; ++i)
+    {
+        s_cmd_ring[s_cmd_head] = (uint8_t)text[i];
+        s_cmd_head = (s_cmd_head + 1u) & CMD_RING_MASK;
+    }
+    g_spi_tx_bytes += len;
+    return (int)len;
 }
 
 void spi_link_poll(uint32_t now_ms)

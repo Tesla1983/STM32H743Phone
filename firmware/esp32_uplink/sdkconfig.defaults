@@ -114,7 +114,8 @@ CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 # ---------------------------- 日志 -----------------------------------------
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
-# ---------------------------- 蓝牙（双模 + 经典 SPP，2026-10-10 P0） ----------------------
+# ---------------------------- 蓝牙（经典蓝牙单模 + SPP，2026-10-10 P0） ------------------
+# CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y ⇒ **仅 BR/EDR 经典蓝牙**，BLE 已禁用（不支持 BLE GATT）。
 # 仅使能组件；运行时无线电默认仍 OFF（由 STM32 经 SPI 命令 ?RADIO BT ON 才开启）。
 # 符号名以 ESP-IDF v6.1 Kconfig 为准（部分老名已 rename，写错会静默失效）：
 #   CONFIG_LUEDROID_ENABLED  -> CONFIG_BT_BLUEDROID_ENABLED

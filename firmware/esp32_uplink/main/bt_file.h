@@ -41,6 +41,16 @@
  *   代价是 2 KB RAM，换来"坏块可恢复"，比事后发现图片花屏再说便宜得多。
  *
  * ---------------------------------------------------------------------------
+ * 任务归属（2026-12-25 审计 P1 修复）
+ * ---------------------------------------------------------------------------
+ *   Bluedroid 的 SPP 回调**只**把原始字节推入独立的 SPP  ingress 环
+ *   （bt_file_spp_push）并投递连接事件（bt_file_spp_peer_event），
+ *   不解析文件头、不碰会话状态 s_state/s_name/s_size/s_recv。
+ *   `uplink_cmd` 任务是文件会话状态的**唯一所有者**：在 bt_file_poll() 里
+ *   消费 ingress 环、解析 YMFILE 头、把正文推进 16 KB 数据环、维护收尾判定；
+ *   OPEN / ABORT / GET / TEST 也全部在该任务里执行。
+ *   ⇒ 不需要给会话状态逐字段加锁，也不会在临界区里做字符串处理或打日志。
+ * ---------------------------------------------------------------------------
  * 对端（手机）发来的文件格式约定
  * ---------------------------------------------------------------------------
  *   可选的一行 ASCII 头：`YMFILE,<name>,<size>\n`，之后紧跟 <size> 字节原始数据。
@@ -86,10 +96,13 @@ void bt_file_abort(void);
 /* 开始自测会话：往环里灌一张 w×h 的 24 位 BMP。返回 false = 尺寸不合法。 */
 bool bt_file_test_open(unsigned w, unsigned h);
 
-/* ---- 数据面（供 SPP 回调调用）---- */
-/* 把收到的字节推进环。返回实际接受的字节数；< len 表示环满（计一次溢出）。
- * ⚠ SPP 回调在 Bluedroid 任务里跑，这里不能阻塞。 */
-size_t bt_file_push(const uint8_t *data, size_t len);
+/* ---- 数据面（供 Bluedroid 的 SPP 回调调用）---- */
+/* 只把原始字节推入 ingress 环，不解析文件头、不改会话状态，绝不阻塞。
+ * 返回实际写入的字节数；< len 表示 ingress 环满（计 g_btf_spp_drop）。
+ * 后续由 uplink_cmd 任务在 bt_file_poll() 里统一消费。 */
+size_t bt_file_spp_push(const uint8_t *data, size_t len);
+/* 只投递 SPP 连接/断开事件（单字节置位），由 bt_file_poll() 在命令任务里应用。 */
+void bt_file_spp_peer_event(bool on);
 
 /* ---- 供命令层拉块 ---- */
 /* 从环里取最多 cap 字节到 buf。返回取到的字节数（0 = 暂时没有）。
@@ -114,15 +127,17 @@ uint32_t bt_file_size(void);      /* 0 = 未知 */
 uint32_t bt_file_recv(void);      /* 已收字节（含尚未被取走的部分） */
 uint32_t bt_file_taken(void);     /* 已被 STM32 取走的字节 */
 bool bt_file_is_open(void);       /* 会话在 WAIT/RECV 中 */
-/* 对端连接标志（SPP 层置位；TEST 会话恒为 true）。 */
+/* 对端连接标志（仅命令任务调用；SPP 回调请用 bt_file_spp_peer_event；TEST 会话恒为 true）。 */
 void bt_file_set_peer_connected(bool on);
 bool bt_file_peer_connected(void);
-/* 出环后的收尾：把 WAIT 推进到 RECV（收到第一份数据时自动做）。 */
 
 /* 诊断计数 */
-extern volatile uint32_t g_btf_rx_bytes;     /* 从 SPP 收到的总字节 */
+extern volatile uint32_t g_btf_spp_rx;       /* SPP 回调写入 ingress 环的总字节 */
+extern volatile uint32_t g_btf_spp_drop;     /* ingress 环满丢弃的字节 */
+extern volatile uint32_t g_btf_spp_consume;  /* 命令任务从 ingress 环消费的总字节 */
+extern volatile uint32_t g_btf_rx_bytes;     /* 解析后进入 16 KB 数据环的总字节 */
 extern volatile uint32_t g_btf_tx_bytes;     /* 被 STM32 取走的总字节 */
-extern volatile uint32_t g_btf_overrun;      /* 环满丢弃次数 */
+extern volatile uint32_t g_btf_overrun;      /* 16 KB 数据环满丢弃次数 */
 extern volatile uint32_t g_btf_sessions;     /* 会话开启次数 */
 extern volatile uint32_t g_btf_done;         /* 收满的会话数 */
 extern volatile uint32_t g_btf_chunks;       /* 已发出的块数 */

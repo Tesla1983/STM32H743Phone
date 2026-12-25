@@ -884,9 +884,10 @@ static void cmd_task(void *arg)
          * 放在循环最前，让下面 uart_read_bytes 最长 50 ms 的节奏给它天然定拍。 */
         cmd_line_stale_check();
 
-        /* 自测文件源按需补货（SPP 会话下是空操作）。
-         * uart_read_bytes 的最长超时是 50 ms ⇒ 就算一直没命令，这里也至少
-         * 每 50 ms 跑一次，自测会话不会卡在"等数据"。 */
+        /* 文件会话状态机推进（本任务是会话状态唯一所有者，审计 P1）：
+         * 应用 SPP 回调投递的连接事件、消费 ingress 原始字节并解析文件头、
+         * 推进自测源与裸流 EOF 判定。uart_read_bytes 最长超时 50 ms ⇒
+         * 就算一直没命令也至少每 50 ms 跑一次，不会让接收停滞。 */
         bt_file_poll();
 
         uint8_t c;

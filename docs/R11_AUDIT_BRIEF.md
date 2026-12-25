@@ -1,23 +1,24 @@
-# R11 审计摘要（一页）— R11-04 / R11-05 + 后续修复（2026-12-20，三轮）
+# R11 审计摘要（一页）— R11-04 / R11-05 + 后续修复 + 审计微调（2026-12-25，四轮）
 
 > 给远程 AI 审计团队的**可复核结论页**。细节见 `docs/ESP32_RADIO_BT_FILE_PLAN.md` §9.5、
 > `docs/IMPROVEMENT_BACKLOG.md` R11-04/R11-05/R12-01/R12-02、
 > `firmware/esp32_uplink/README.md`（WiFi 凭据与「等待天气」排查）。
 > **结论口径**：R11-04 ✅ 闭环；R11-05 的**卡死/坏块判死已修**（一轮），**残留 OPEN_TO 已定位 + 固件自动自愈**
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
-> R12-02 桌面 4° 度符号位置 ✅ 微调并上板。所有数字为上板实测（可复跑命令在文末）。
+> R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复。
+> 所有数字为上板实测（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
 
 | 项 | 值 |
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
-| 本轮 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号 + 参考哈希） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02`（1,736,864 B，FLASH 82.82%，heap0 37,112 B） |
-| STM32 ELF | sha256 `54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931` |
-| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,616 B；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
+| 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、R13 审计微调（见仓库 HEAD 提交信息） |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `93755d1c0a5b59d2941e934a12ac6a0292fed834b3413cadf19068ac0df5dd94`（1,736,848 B，FLASH 82.82%，heap0 37,112 B） |
+| STM32 ELF | sha256 `fbb92aef37c96f0e42be8c5ea7209d24f65d2b959b34c7db2f605f05c5d4cdf1` |
+| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,984 B；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
 | 板上一致性 | 2026-12-25 双端复核并重烧：STM32 向量表 `0x08000004=0x08000441` 与当前 ELF 一致，`ci/check_firmware_hash.py` 2/2 PASS；ESP32 已重烧（COM7，`Hash of data verified`） |
-| CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）均 **success** |
+| CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）（R13 见最新 Actions Run）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
 
@@ -124,11 +125,44 @@
 | 时间/天气 | NTP `g_net_epoch=1798195280`（2026-12-25 18:41:20）、`g_net_dt_pkts`、`g_net_wd_pkts` 在涨、`g_net_code=1`、`g_net_temp_x10=91`、`g_city_ok=3` | ✅ |
 | 屏幕抓拍 | `18:41` / `12月25日 星期五` / `柳州市 9° 多云 高 13° 低 8°`，`9°` 圆圈在数字右上角 | ✅ |
 
+### 3.4 R13 AI 审计微调（2026-12-25，P1/P2/P3）
+
+依据远程 AI 源码审计的两处可靠性缺口与一处注释不符，只做针对性微调，**未新增业务功能、未动 QSPI 擦除机制**：
+
+- **P1 — ESP32 蓝牙文件接收跨任务状态竞争**（`bt_spp.c` / `bt_file.c` / `bt_file.h` / `uplink_cmd.c`）：
+  - 源码确认：Bluedroid 回调里的 `bt_file_push()` 会经 `header_feed()` 修改 `s_name`/`s_size`/`s_state`，
+    回调还调 `bt_file_set_peer_connected()`；而 `s_mux` 只保护 16 KB 数据环的 `s_head`/`s_tail`，
+    与 `uplink_cmd` 任务的 `open/abort/take/state` 构成跨核竞争（且注释称"名字只在会话开启时写"
+    与 `header_feed()` 实际行为不符）。
+  - 修法：新增 **2 KB SPP ingress 环 + 单字节连接事件**；回调只调 `bt_file_spp_push()`
+    （仅拷贝原始字节）与 `bt_file_spp_peer_event()`（仅置位事件），不解析头、不碰会话状态；
+    `uplink_cmd` 任务成为文件会话状态**唯一所有者**，在 `bt_file_poll()` 里消费 ingress、
+    解析 `YMFILE` 头、推进 16 KB 数据环与 EOF 判定；`session_reset()` 同步清空 ingress 环；
+    新增 `g_btf_spp_rx/drop/consume` 诊断量（2 KB 而非 4 KB 是因为 ESP32 DRAM 余量也紧）。
+  - 验证：`bt_file_check --snap 0 --wait 40` B0–B6 全 PASS（102198 B / 6160 ms / 16.2 KB/s，
+    CRC 重传兜住、导入图库 OK）；`bt_real_check` R0–R5 全 PASS（真实 OPEN/ABORT/重开/等待上限）；
+    `bt_failover_check` PASS（BT 中途 SPI 失联降级 UART8 + 恢复，坏块重传 3 次、字节完整）。
+    ⚠ 本轮无手机实际向 SPP 推字节，故"跨任务竞争消除"由**单所有者架构 + 现有 BT 回归**证明，
+    非现场复现故障的修复；未额外改变 `$BT`/`$BS` 协议字段。
+- **P2 — SPI 命令环满时可能发送半截命令**（`src/spi_link.c` / `src/uart_link.c` / `src/spi_link.h`）：
+  - 源码确认：原 `spi_link_cmd_enqueue()` 遇环满 `break` 并返回已写入字节数；
+    `uart_link_cmd_ex()` 忽略返回值、仍返回完整命令长度 ⇒ 上层误以为半截命令发送成功。
+  - 修法：入队前一次性检查整条命令所需空间（预留 1 格区分满/空），不足则**整条拒绝**并返回 -1，
+    同时累计 SRAM2 诊断量 `g_spi_ring_full_n`；`uart_link_cmd_ex()` 据此改走 UART8 回退通道。
+  - 验证：UART8 回退路径由 `bt_failover_check` 故障注入实测（degrade+1 / recover+1 / 会话完成）；
+    正常压力 `20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0，heal=0、deg/rec/miss=0、fb=0）` 中 `g_spi_ring_full_n` 恒 0、无半截命令。⚠ 未用 SWD 强行制造环满
+    （单次注入到触发命令之间的时间窗短于探针写入间隔），该路径由代码与回退实测共同保证。
+- **P3 — 蓝牙配置注释**：`firmware/esp32_uplink/sdkconfig.defaults` 标题由「双模 + 经典 SPP」
+  改为「经典蓝牙单模 + SPP」，与 `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y`（BLE 禁用）一致。
+- **资源纪律（持续保持）**：STM32 heap0 37,112 B（门槛 36,864，余 **248 B**）——本轮新增
+  `g_spi_ring_full_n` 放 `.bss_sram2`，heap0 未变；ESP32 IRAM 92.99%（余 9,189 B）、
+  DRAM 87.73%（余 15,285 B，本轮 ingress 环 +2 KB 后仍在 90% 黄线内）。不改 QSPI 擦除机制。
+
 ## 四、回归证据（可复跑）
 
 `bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同，最新 3.2 后复跑通过）；
 `ci/check_build_inputs.py` 2/2；`ci/check_size_budget.py stm32 build/ymgui-h743.elf build/ymgui-h743.bin`
-PASS（FLASH 82.82%）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2（`acaa8717… / 54683da0…`）。
+PASS（FLASH 82.82%）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2（`93755d1c… / fbb92aef…`）；`ci/check_size_budget.py stm32 ...` 与 `esp32` 均 PASS。
 
 **诊断工具**：`tools/r11_open_freeze_probe.py`（离线复现器）、`tools/r11_bt_open_stress.py`（含新对账量
 `cmdTr/txBytes/fb/spierr/heal`）、`tools/r11_bt_session_soak.py`、`tools/r11_wedge_evidence.py`、

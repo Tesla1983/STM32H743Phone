@@ -2551,5 +2551,21 @@
 #   已上板：probe-rs 烧录 + 复位，g_fault=0 / g_shell_rc=0；抓屏确认 4° 圆圈位于数字右上角；
 #   宿主 ci_check_host.sh 13/13 两遍逐字节一致；check_size_budget stm32 PASS；
 #   FLASH 1,736,864 B（82.82%），DTCM 44,804 B，heap0 37,112 B（不变）。
-acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02  ymgui-h743.bin
-54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931  ymgui-h743.elf
+# (历史) acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02  ymgui-h743.bin
+# (历史) 54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931  ymgui-h743.elf
+#
+# 【2026-12-25 四次更新：AI 审计 P1/P2/P3 可靠性微调（有意为之的功能改动，规则 a）】
+#   STM32 src/spi_link.c + uart_link.c：命令环整条原子入队（空间不足整条拒绝并返回 -1，
+#     计 g_spi_ring_full_n，uart_link_cmd_ex 据此走 UART8 回退，不再发送半截命令）；
+#     新诊断量放 .bss_sram2（SRAM2 +8 B，heap0 37,112 B 不变）。
+#   ESP32 bt_spp.c / bt_file.c / bt_file.h / uplink_cmd.c：SPP 回调只把原始字节推入
+#     2 KB ingress 环并投递连接事件，uplink_cmd 任务独占文件会话状态（头解析/数据环/
+#     EOF 判定）；新增 g_btf_spp_rx/drop/consume 诊断量；sdkconfig.defaults 蓝牙注释
+#     改为「经典蓝牙单模 + SPP」。
+#   已上板：两端重新编译烧录；宿主 ci_check_host.sh 13/13 两遍一致；
+#     bt_file_check B0-B6 全 PASS（102198 B / 6160 ms）、bt_real_check R0-R5 全 PASS、
+#     bt_failover_check PASS；check_size_budget stm32/esp32 均 PASS。
+#   FLASH 1,736,848 B（82.82%），SRAM2 105,672 B（80.62%）；ESP32 bin 1,325,984 B
+#     （63.23%）、IRAM 121,883（92.99%）、DRAM 109,295（87.73%）。
+93755d1c0a5b59d2941e934a12ac6a0292fed834b3413cadf19068ac0df5dd94  ymgui-h743.bin
+fbb92aef37c96f0e42be8c5ea7209d24f65d2b959b34c7db2f605f05c5d4cdf1  ymgui-h743.elf
