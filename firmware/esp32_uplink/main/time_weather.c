@@ -55,8 +55,10 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_http_client.h"
+#include "esp_crt_bundle.h"      /* HTTPS 归属地主源的 CA 证书包（ESP-IDF v6.1） */
 #include "esp_wifi.h"
 #include "lwip/ip4_addr.h"
+#include "lwip/netdb.h"          /* getaddrinfo：归属地 DNS 诊断 */
 
 #include "wifi_sta.h"
 #include "uplink_protocol.h"
@@ -69,7 +71,9 @@ static const char *TAG = "uplink";
 
 #define CITY_CODE        CONFIG_UPLINK_CITY_CODE
 #define GEOIP_ENABLE     CONFIG_UPLINK_GEOIP_ENABLE
-#define GEOIP_URL        CONFIG_UPLINK_GEOIP_URL
+#define GEOIP_URL_HTTPS   CONFIG_UPLINK_GEOIP_URL_HTTPS
+#define GEOIP_URL_HTTPS2  CONFIG_UPLINK_GEOIP_URL_HTTPS2
+#define GEOIP_URL         CONFIG_UPLINK_GEOIP_URL
 #define GEOIP_TIMEOUT_MS CONFIG_UPLINK_GEOIP_TIMEOUT_MS
 #define TIME_PERIOD_S    CONFIG_UPLINK_TIME_INTERVAL_S
 #define WEATHER_PERIOD_S CONFIG_UPLINK_WEATHER_INTERVAL_S
@@ -136,13 +140,15 @@ static esp_err_t http_body_collector(esp_http_client_event_t *evt)
  *   分配 4096 B，实测最低余量 2064 B → 峰值用量 = 4096 − 2064 = **2032 B**
  *
  * 取值规则（与 wifi_sta.c 一致）：**峰值 ×2，向上对齐到 256 字节**
- *     2032 × 2 = 4064 → 4096      ← 当前值，即收敛结果
- * 余量约 50%，用于覆盖本次未走到的分支（HTTP 失败重试、SNTP 超时日志等）。
+ *     2032 × 2 = 4064 → 4096（原纯 HTTP 收敛值）
+ *   2026-12-25 HTTPS 归属地主源：mbedTLS 握手在任务栈上会增加约 1~2 KB，
+ *     故先上调到 6144 B（任务栈运行时从 heap 分配，不进 DRAM .bss），
+ *     上板读 uxTaskGetStackHighWaterMark() 后再按"峰值 ×2"收敛。
  *
  * ESP-IDF 的 uxTaskGetStackHighWaterMark() 返回**字节**，
  * 与上游 FreeRTOS 返回「字」不同（task.h:1495-1510），不要乘 4。
  */
-#define UPLINK_TASK_STACK_BYTES   4096
+#define UPLINK_TASK_STACK_BYTES   6144
 
 /* 栈水位打印间隔（秒）。1 秒一次会把日志刷满，30 秒足够观察趋势。 */
 #define STACK_LOG_PERIOD_S        30
@@ -170,7 +176,15 @@ static weather_t s_wx;   /* 只被 uplink_task 读写 */
 /* 当前默认城市的 sojson 码。开机后若归属地解析成功会被替换；
  * 初值取 Kconfig，保证解析失败时行为与旧固件完全一致。 */
 static char s_city_code[16] = CONFIG_UPLINK_CITY_CODE;
-static bool s_geo_done;      /* 每次启动只查一次，失败也不反复打接口 */
+/* 2026-12-25 修：旧实现在**发请求前**就置 s_geo_done=true，ip-api.com 偶发
+ * 连接超时（实测 ESP_ERR_HTTP_CONNECT / sock<0）后整个开机周期永久钉在北京。
+ * 改为有界重试：成功才置 s_geo_done；失败每 GEOIP_RETRY_MS 重试一次、最多
+ * GEOIP_MAX_TRIES 次，让瞬时网络抖动能自愈，同时避免无限打外部接口。 */
+#define GEOIP_MAX_TRIES  5u
+#define GEOIP_RETRY_MS   60000u
+static bool     s_geo_done;       /* 仅成功置位 */
+static uint32_t s_geo_tries;      /* 已尝试次数 */
+static int64_t  s_geo_next_us;    /* 下一次允许尝试的时刻（esp_timer 微秒） */
 
 /* JSON 辅助函数在下方定义；这里给归属地解析一个前置声明。 */
 static bool json_get_str(const char *json, const char *key, char *out, size_t cap);
@@ -179,60 +193,156 @@ static int  wx_temp_from_text(const char *s);   /* sojson「高温 9℃」→ 90
 /* 公网 IP 归属地 city → sojson 城市码。
  * 城市码均经 sojson 逐个 HTTP 200 + cityInfo.city 核对（2026-12-17）；
  * 只收国内主要城市，查不到就回退 CITY_CODE —— 不猜码。
- * 匹配用 strstr：接口带 lang=zh-CN 时返回「北京市 / 广州市」，
- * 少数出口返回「北京 / Guangzhou」，前者能匹配，后者落回退。 */
+ * 匹配用 ascii_strcasestr：HTTPS 主源 ipwho.is 返回英文城市名（如 "Liuzhou"），
+ * HTTP 备份 ip-api.com 带 lang=zh-CN 返回中文（如「柳州市」），两套键都收。 */
 typedef struct {
-    const char *key;          /* 城市名（可带“市”后缀） */
+    const char *key;          /* 城市名（中文可带“市”后缀 / 英文名） */
     const char *code;         /* sojson 城市码 */
 } city_code_map_t;
 
+/* 仅对 ASCII 字母做大小写折叠，UTF-8 中文字节（>=0x80）原样比对。 */
+static const char *ascii_strcasestr(const char *h, const char *n)
+{
+    for (; *h != '\0'; ++h) {
+        const char *a = h, *b = n;
+        while (*b != '\0') {
+            unsigned char ca = (unsigned char)*a;
+            unsigned char cb = (unsigned char)*b;
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + 32);
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + 32);
+            if (ca != cb) {
+                break;   /* UTF-8 字节未折叠 ⇒ 仍须逐字节相等 */
+            }
+            ++a; ++b;
+        }
+        if (*b == '\0') return h;
+    }
+    return NULL;
+}
+
 static const city_code_map_t s_city_map[] = {
-    {"北京",   "101010100"}, {"上海",   "101020100"},
-    {"广州",   "101280101"}, {"深圳",   "101280601"},
-    {"杭州",   "101210101"}, {"成都",   "101270101"},
-    {"西安",   "101110101"}, {"重庆",   "101040100"},
-    {"武汉",   "101200101"}, {"南京",   "101190101"},
-    {"天津",   "101030100"}, {"郑州",   "101180101"},
-    {"长沙",   "101250101"}, {"青岛",   "101120201"},
-    {"济南",   "101120101"}, {"合肥",   "101220101"},
-    {"福州",   "101230101"}, {"厦门",   "101230201"},
-    {"昆明",   "101290101"}, {"贵阳",   "101260101"},
-    {"南宁",   "101300101"}, {"柳州",   "101300301"},
-    {"来宾",   "101300401"}, {"桂林",   "101300501"},
-    {"梧州",   "101300601"}, {"贺州",   "101300701"},
-    {"贵港",   "101300801"}, {"玉林",   "101300901"},
-    {"百色",   "101301001"}, {"钦州",   "101301101"},
-    {"河池",   "101301201"}, {"北海",   "101301301"},
-    {"防城港", "101301401"}, {"海口",   "101310101"},
-    {"兰州",   "101160101"}, {"乌鲁木齐", "101130101"},
-    {"沈阳",   "101070101"}, {"长春",   "101060101"},
-    {"哈尔滨", "101050101"}, {"石家庄", "101090101"},
-    {"太原",   "101100101"}, {"南昌",   "101240101"},
+    {"北京",   "101010100"}, {"Beijing",   "101010100"},
+    {"上海",   "101020100"}, {"Shanghai",   "101020100"},
+    {"广州",   "101280101"}, {"Guangzhou", "101280101"},
+    {"深圳",   "101280601"}, {"Shenzhen",  "101280601"},
+    {"杭州",   "101210101"}, {"Hangzhou",  "101210101"},
+    {"成都",   "101270101"}, {"Chengdu",   "101270101"},
+    {"西安",   "101110101"}, {"Xi'an",     "101110101"},
+    {"重庆",   "101040100"}, {"Chongqing", "101040100"},
+    {"武汉",   "101200101"}, {"Wuhan",     "101200101"},
+    {"南京",   "101190101"}, {"Nanjing",   "101190101"},
+    {"天津",   "101030100"}, {"Tianjin",   "101030100"},
+    {"郑州",   "101180101"}, {"Zhengzhou", "101180101"},
+    {"长沙",   "101250101"}, {"Changsha",  "101250101"},
+    {"青岛",   "101120201"}, {"Qingdao",   "101120201"},
+    {"济南",   "101120101"}, {"Jinan",     "101120101"},
+    {"合肥",   "101220101"}, {"Hefei",     "101220101"},
+    {"福州",   "101230101"}, {"Fuzhou",    "101230101"},
+    {"厦门",   "101230201"}, {"Xiamen",    "101230201"},
+    {"昆明",   "101290101"}, {"Kunming",   "101290101"},
+    {"贵阳",   "101260101"}, {"Guiyang",   "101260101"},
+    {"南宁",   "101300101"}, {"Nanning",   "101300101"},
+    {"柳州",   "101300301"}, {"Liuzhou",   "101300301"},
+    {"来宾",   "101300401"}, {"Laibin",    "101300401"},
+    {"桂林",   "101300501"}, {"Guilin",    "101300501"},
+    {"梧州",   "101300601"}, {"Wuzhou",    "101300601"},
+    {"贺州",   "101300701"}, {"Hezhou",    "101300701"},
+    {"贵港",   "101300801"}, {"Guigang",   "101300801"},
+    {"玉林",   "101300901"}, {"Yulin",     "101300901"},
+    {"百色",   "101301001"}, {"Baise",     "101301001"},
+    {"钦州",   "101301101"}, {"Qinzhou",   "101301101"},
+    {"河池",   "101301201"}, {"Hechi",     "101301201"},
+    {"北海",   "101301301"}, {"Beihai",    "101301301"},
+    {"防城港", "101301401"}, {"Fangchenggang", "101301401"},
+    {"海口",   "101310101"}, {"Haikou",    "101310101"},
+    {"兰州",   "101160101"}, {"Lanzhou",   "101160101"},
+    {"乌鲁木齐", "101130101"}, {"Urumqi",  "101130101"},
+    {"沈阳",   "101070101"}, {"Shenyang",  "101070101"},
+    {"长春",   "101060101"}, {"Changchun", "101060101"},
+    {"哈尔滨", "101050101"}, {"Harbin",    "101050101"},
+    {"石家庄", "101090101"}, {"Shijiazhuang", "101090101"},
+    {"太原",   "101100101"}, {"Taiyuan",   "101100101"},
+    {"南昌",   "101240101"}, {"Nanchang",  "101240101"},
 };
 
 /*
- * 查一次公网 IP 归属地，把 s_city_code 换成匹配到的城市码。
+ * 尝试一次公网 IP 归属地查询（有界重试，详见 s_geo_done 处注释）。
+ * 由 uplink_task 在「WiFi 刚连上」及「阶段 3 每秒循环」里调用；
+ * 失败不置 s_geo_done，等 60 s 后再试，最多 5 次；成功才置 s_geo_done。
  *
  * 纪律：
  *   - 只在 uplink_task 里同步调用，s_resp[] 仍是该任务的私有缓冲；
- *   - 返回前必 esp_http_client_cleanup()，任何失败路径都不阻塞重试；
+ *   - 返回前必 esp_http_client_cleanup()，单次请求本身不阻塞重试；
  *   - 公网出口 IP 可能是 NAT / VPN，定位只到城市级，查不到一律回退配置值。
  */
 static void geoip_resolve_once(void)
 {
-    if (!GEOIP_ENABLE || s_geo_done) {
+    if (!GEOIP_ENABLE || s_geo_done || s_geo_tries >= GEOIP_MAX_TRIES) {
         return;
     }
-    s_geo_done = true;   /* 先置位：失败也不在每次 WiFi 重连时反复请求 */
+    int64_t now_us = esp_timer_get_time();
+    if (s_geo_next_us != 0 && now_us < s_geo_next_us) {
+        return;
+    }
+    s_geo_tries++;
+    s_geo_next_us = now_us + (int64_t)GEOIP_RETRY_MS * 1000u;
+    /* 奇数次走 HTTPS 主源 ipwho.is（直连稳定、城市更准），偶数次走 HTTP 备份
+     * 第 1 次 HTTPS 主源 ipwho.is（城市级最准，2026-12-25 本板网络下 Cloudflare
+     * IP:443 不可达）；第 2/4 次 HTTP ip-api.com（城市级准、偶发超时）；
+     * 第 3/5 次 HTTPS 第二备份 ipinfo.io（实测可连通、省会级精度）。
+     * 任一次成功即置 s_geo_done，失败则 60 s 后换源重试；三源全挂才落回北京。 */
+    bool        https   = true;
+    const char *url     = GEOIP_URL_HTTPS;
+    const char *ep_name = "HTTPS-1";
+    if (s_geo_tries == 3u || s_geo_tries == 5u) {
+        url = GEOIP_URL_HTTPS2;
+        ep_name = "HTTPS-2";
+    } else if ((s_geo_tries & 1u) == 0u) {
+        url = GEOIP_URL;
+        https = false;
+        ep_name = "HTTP";
+    }
+    ESP_LOGI(TAG, "归属地查询第 %lu/%u 次（%s）", (unsigned long)s_geo_tries,
+             (unsigned)GEOIP_MAX_TRIES, ep_name);
+
+    /* DNS 诊断：把域名实际解析出的 IPv4 打出来，区分"DNS 无 A 记录"与"TCP 连不上"。 */
+    {
+        const char *p = strstr(url, "://");
+        if (p != NULL) {
+            p += 3;
+            char host[64] = "";
+            size_t k = 0u;
+            while (*p != '\0' && *p != '/' && *p != ':' && k + 1u < sizeof(host)) {
+                host[k++] = *p++;
+            }
+            struct addrinfo hints = {0}, *res = NULL;
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            int gai = getaddrinfo(host, https ? "443" : "80", &hints, &res);
+            if (gai == 0 && res != NULL) {
+                char ip[16] = "";
+                inet_ntop(AF_INET, &((struct sockaddr_in *)res->ai_addr)->sin_addr,
+                          ip, sizeof(ip));
+                ESP_LOGI(TAG, "归属地 DNS %s → %s", host, ip);
+                freeaddrinfo(res);
+            } else {
+                ESP_LOGW(TAG, "归属地 DNS 失败 %s（gai=%d）", host, gai);
+            }
+        }
+    }
 
     const esp_http_client_config_t cfg = {
-        .url         = GEOIP_URL,
+        .url         = url,
         .method      = HTTP_METHOD_GET,
         .timeout_ms  = GEOIP_TIMEOUT_MS,
         .buffer_size = 1024,
         .user_agent  = "esp32-uplink/1.0",
         .event_handler = http_body_collector,
         .user_data   = s_resp,
+        /* 强制 IPv4：本机 LAN 无 IPv6 出口，而 ipwho.is 的 DNS 首答常是 AAAA，
+         * LWIP 拿到 IPv6 后 connect 会直接 sock<0（2026-12-25 实测）。 */
+        .addr_type   = HTTP_ADDR_TYPE_INET,
+        .crt_bundle_attach = https ? esp_crt_bundle_attach : NULL,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
@@ -251,10 +361,13 @@ static void geoip_resolve_once(void)
         return;
     }
 
+    /* ipwho.is 返回 "success":true；ip-api.com 返回 "status":"success"。 */
     char st[16] = "", city[32] = "";
-    bool ok = json_get_str(s_resp, "status", st, sizeof(st)) &&
-              strcmp(st, "success") == 0 &&
-              json_get_str(s_resp, "city", city, sizeof(city));
+    bool ok = json_get_str(s_resp, "city", city, sizeof(city)) &&
+              ((json_get_str(s_resp, "success", st, sizeof(st)) && strcmp(st, "true") == 0) ||
+               (json_get_str(s_resp, "status", st, sizeof(st)) && strcmp(st, "success") == 0) ||
+               /* ipinfo.io 既无 success 也无 status，但有 ip 字段 */
+               json_get_str(s_resp, "ip", st, sizeof(st)));
     if (!ok) {
         ESP_LOGW(TAG, "归属地响应无 city（status=%s），使用城市码 %s", st, s_city_code);
         esp_http_client_cleanup(cli);
@@ -262,8 +375,9 @@ static void geoip_resolve_once(void)
     }
 
     for (size_t i = 0; i < sizeof(s_city_map) / sizeof(s_city_map[0]); ++i) {
-        if (strstr(city, s_city_map[i].key) != NULL) {
+        if (ascii_strcasestr(city, s_city_map[i].key) != NULL) {
             snprintf(s_city_code, sizeof(s_city_code), "%s", s_city_map[i].code);
+            s_geo_done = true;   /* 仅成功才停：失败留给 60 s 后的有界重试 */
             ESP_LOGI(TAG, "公网 IP 归属地: %s → 天气城市 %s（%s）",
                      city, s_city_code, s_city_map[i].key);
             esp_http_client_cleanup(cli);
@@ -735,7 +849,6 @@ static void uplink_task(void *arg)
 
         ESP_LOGI(TAG, "WiFi 已连接，启动上行链路");
         send_wifi_frame(true);
-        geoip_resolve_once();   /* 公网 IP 归属地 → 天气城市码（只一次，失败回退） */
 
         /* ---------- 阶段 2：校时 ---------- */
         if (!time_ok) {
@@ -751,10 +864,19 @@ static void uplink_task(void *arg)
                 sec_since_wx   = WEATHER_PERIOD_S; /* 立刻拉一次 */
             }
         }
+        /* ⚠ HTTPS 归属地必须在 NTP 校时**之后**：mbedTLS 校验证书有效期需要真实系统时间。
+         * 2026-12-25 实测：校时前调 HTTPS 直接 mbedtls_ssl_handshake -0x7280
+         * （X509 证书验证失败，设备时钟还是 1970）。 */
+        geoip_resolve_once();
 
         /* ---------- 阶段 3：连着就周期发 ---------- */
         while ((xEventGroupGetBits(ev) & EV_WIFI_CONNECTED) != 0) {
             vTaskDelay(pdMS_TO_TICKS(1000));
+
+            /* 归属地有界重试（仅失败后每 60 s 一次、最多 5 次；成功即空返回）。 */
+            if (!s_geo_done) {
+                geoip_resolve_once();
+            }
 
             if (!time_ok) {
                 /* 之前没同步成功，趁在线再试一次（每轮最多 15 s） */

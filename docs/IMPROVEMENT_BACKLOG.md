@@ -194,3 +194,10 @@
 | R13-02 | **P2：SPI 命令环整条原子入队** | `spi_link_cmd_enqueue()` 入队前一次性检查整条命令空间，不足则整条拒绝返回 -1 并计 SRAM2 诊断量 `g_spi_ring_full_n`；`uart_link_cmd_ex()` 据此改走 UART8 回退，不再把半截命令当成功返回。验证：UART8 回退由 `bt_failover_check` 注入实测；正常压力 `20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0，heal=0、deg/rec/miss=0、fb=0）` 中 `g_spi_ring_full_n=0` | ✅ 已实施（2026-12-25） |
 | R13-03 | **P3：经典蓝牙单模注释** | `firmware/esp32_uplink/sdkconfig.defaults` 蓝牙段标题改为「经典蓝牙单模 + SPP」，注明 `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y`、BLE 禁用 | ✅ 已实施（2026-12-25） |
 | R13-04 | **资源纪律（持续保持）** | STM32 heap0 37,112 B（余 248 B，本轮新诊断量放 `.bss_sram2`）；ESP32 IRAM 92.99%（余 9,189 B）、DRAM 87.73%（余 15,285 B）。QSPI 擦除延迟按审计建议暂不改 | ✅ 保持 |
+
+## 第十四轮 R14：IP 归属地城市回退北京修复（2026-12-25）
+
+| # | 项 | 动作 / 验收 | 状态 |
+|---|---|---|---|
+| R14-01 | **A：归属地失败一次即永久回退北京** | `time_weather.c` 原 `geoip_resolve_once()` 在**发请求前**置 `s_geo_done=true`，ip-api.com 偶发 `ESP_ERR_HTTP_CONNECT / sock<0` 后整个开机周期永久钉在默认城市 101010100（北京）。改为仅成功置位，失败每 60 s 有界重试最多 5 次，单次超时 5000→8000 ms；阶段 3 每秒循环里检查重试。实测第 1 次失败后第 2 次成功解析「柳州 → 101300301」并自愈 | ✅ 已实施（2026-12-25） |
+| R14-02 | **B：HTTPS 主源 + 双备份与校时顺序** | 新增 HTTPS 主源 `https://ipwho.is/`（CA 证书包 `esp_crt_bundle_attach`、强制 IPv4、英文城市名映射 ~40 城、ASCII 大小写不敏感匹配），HTTP 备份 ip-api.com，HTTPS 第二备份 `https://ipinfo.io/json`（省会级兜底）；三源按 1/2,4/3,5 次轮换，全失败才回退北京。**关键顺序修复**：HTTPS 证书校验要求真实系统时间，把 `geoip_resolve_once()` 移到 NTP 校时之后（校时前调 HTTPS 实测 `mbedtls_ssl_handshake -0x7280` X509 验证失败）；`uplink` 任务栈 4096→6144 B（实测余量 2020 B），加 DNS 解析结果诊断日志。验证：本板 ipwho.is 的 Cloudflare IP:443 TCP 不可达（DNS 正常、NTP/sojson 正常），HTTP 备份成功解析「柳州」，抓屏 `柳州市 更新 20:30 9° 多云 高 13° 低 8°`；ESP32 bin 1,398,944 B（66.71%）、IRAM 92.99%、DRAM 87.75%，尺寸预算 PASS | ✅ 已实施（2026-12-25） |

@@ -200,20 +200,37 @@ menu "上行链路（ESP32 → STM32H743）配置"
             让默认天气跟随设备所在城市。查询失败 / 城市不在表内则回退 UPLINK_CITY_CODE。
             定位只到城市级；NAT / VPN 出口可能显示成别的城市。
 
+    config UPLINK_GEOIP_URL_HTTPS
+        string "公网 IP 归属地主查询 URL（HTTPS，优先）"
+        default "https://ipwho.is/"
+        help
+            首选归属地接口，返回 JSON 含 success=true 与英文 city（如 "Liuzhou"）。
+            用 HTTPS + CA 证书包（esp_crt_bundle_attach）；只发公网 IP，
+            不上传位置/GPS。失败时切 UPLINK_GEOIP_URL 备份，再失败按 60 s 有界重试。
+
+    config UPLINK_GEOIP_URL_HTTPS2
+        string "公网 IP 归属地第二 HTTPS 备份 URL"
+        default "https://ipinfo.io/json"
+        help
+            当主 HTTPS 与 HTTP 源都不可达时启用（第 3/5 次尝试），
+            返回 JSON 含 city 字段（如 "Nanning"，精度为省会级）。
+            2026-12-25 实测：ipwho.is 的 Cloudflare IP 从本板 TCP 连不上，
+            而 ipinfo.io 可连通，作为"不落回北京"的兜底。
+
     config UPLINK_GEOIP_URL
-        string "公网 IP 归属地查询 URL"
+        string "公网 IP 归属地备份查询 URL（HTTP）"
         default "http://ip-api.com/json/?fields=status,country,regionName,city&lang=zh-CN"
         help
             需返回 JSON，含字符串字段 status 与 city（zh-CN 时 city 如「广州市」）。
-            用 HTTP 是为了复用现有明文 HTTP 栈，省掉 TLS 证书包；只发公网 IP，
-            不上传位置/GPS。限流或不可达时自动回退配置城市码。
+            ip-api.com 直连在国内偶发超时（2026-12-25 实测），故仅作 HTTPS 主源的备份。
 
     config UPLINK_GEOIP_TIMEOUT_MS
         int "归属地查询超时（毫秒）"
         range 1000 15000
-        default 5000
+        default 8000
         help
-            只在开机连上 WiFi 后请求一次；超时不能拖住 NTP / 天气主流程。
+            单次请求超时；失败后每 60 s 有界重试（最多 5 次，成功即停），
+            超时不能拖住 NTP / 天气主流程。
 
     config UPLINK_TIME_INTERVAL_S
         int "时间帧发送间隔（秒）"

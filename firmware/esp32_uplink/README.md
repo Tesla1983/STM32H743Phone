@@ -183,9 +183,12 @@ python tools/monitor.py --seconds 20
 | `CONFIG_ESP_WIFI_SCAN_ON_BOOT` | `y` | 开机先扫描一次 |
 | `CONFIG_ESP_WIFI_STATUS_INTERVAL_S` | `30` | 状态打印间隔（秒） |
 | `CONFIG_ESP_WIFI_SOFTAP_SUPPORT` | `n` | 只做 STA，裁剪体积 |
-| `CONFIG_UPLINK_GEOIP_ENABLE` | `y` | 按公网 IP 归属地自动选天气城市（失败回退 `CONFIG_UPLINK_CITY_CODE`） |
-| `CONFIG_UPLINK_GEOIP_URL` | `ip-api.com`（HTTP，zh-CN） | 归属地查询接口；需返回 JSON 的 `status`/`city` 字段 |
-| `CONFIG_UPLINK_GEOIP_TIMEOUT_MS` | `5000` | 开机只查一次，超时后立即走回退 |
+| `CONFIG_UPLINK_GEOIP_ENABLE` | `y` | 按公网 IP 归属地自动选天气城市（三源全失败才回退 `CONFIG_UPLINK_CITY_CODE`） |
+| `CONFIG_UPLINK_GEOIP_URL_HTTPS` | `https://ipwho.is/` | 第 1 次尝试：HTTPS 主源，返回英文 `city`（如 `Liuzhou`），城市级最准 |
+| `CONFIG_UPLINK_GEOIP_URL` | `http://ip-api.com/...` | 第 2/4 次尝试：HTTP 备份，zh-CN 返回中文 `city`（如「柳州」） |
+| `CONFIG_UPLINK_GEOIP_URL_HTTPS2` | `https://ipinfo.io/json` | 第 3/5 次尝试：HTTPS 第二备份，省会级精度（如 `Nanning`），保证不落回北京 |
+| `CONFIG_UPLINK_GEOIP_TIMEOUT_MS` | `8000` | 单次超时；失败后每 60 s 换源重试，最多 5 次，成功即停 |
+| 校时顺序 | NTP → 归属地 | HTTPS 证书校验必须有真实系统时间，故先 NTP 校时再查归属地 |
 
 改配置**请改 `sdkconfig.defaults`**（公共默认值）或本地私有的
 `sdkconfig.defaults.local`（凭据），不要改 `sdkconfig`——后者是生成物，重跑 CMake 会被覆盖。

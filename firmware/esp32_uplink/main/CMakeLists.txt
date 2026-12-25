@@ -29,5 +29,5 @@ idf_component_register(
     #   ⚠ 工程开 MINIMAL_BUILD，必须显式依赖 bt 它才进构建、其 Kconfig 才加载、
     #      sdkconfig(.defaults) 里的 CONFIG_BT_* 才不是 "unknown" 而被丢弃。
     PRIV_REQUIRES esp_wifi esp_event esp_netif nvs_flash esp_timer esp_common
-                  esp_http_client esp_driver_uart esp_driver_gpio esp_driver_spi bt
+                  esp_http_client mbedtls esp_driver_uart esp_driver_gpio esp_driver_spi bt
 )
