@@ -15,8 +15,8 @@
 | 本轮 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号 + 参考哈希） |
 | STM32 固件 | `build/ymgui-h743.bin` sha256 `acaa8717430aa39046b14d032cb17cb2c1cba350a8c3e4ecd6af99718d69ff02`（1,736,864 B，FLASH 82.82%，heap0 37,112 B） |
 | STM32 ELF | sha256 `54683da018f289e7ebcc22c2139947b976c7bd0aaf113974f037f5d686084931` |
-| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,616 B，sha256 `72e02d79…`；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算，产物哈希不同） |
-| 板上一致性 | STM32 `ci/check_firmware_hash.py` 2/2 PASS；ESP32 已重烧（COM7，`Hash of data verified`） |
+| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,616 B；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
+| 板上一致性 | 2026-12-25 双端复核并重烧：STM32 向量表 `0x08000004=0x08000441` 与当前 ELF 一致，`ci/check_firmware_hash.py` 2/2 PASS；ESP32 已重烧（COM7，`Hash of data verified`） |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
@@ -110,6 +110,19 @@
 - **验证**：宿主 `ci_check_host.sh`：`selftest OK`、13/13 raw565 两遍逐字节一致；probe-rs 烧录 +
   复位：`g_fault=0 / g_shell_rc=0`、SPI healthy、heal 0；板上抓屏：时间 17:00、12月20日 星期日、
   柳州市 更新 16:59、`4°` 圆圈位于数字右上角、晴 高 11° 低 3°。参考哈希随之更新（规则 a）。
+
+### 3.3 板上状态复核（2026-12-25 18:41，复烧 `acaa8717` 后）
+
+复核前发现板上内核被 SWD 停在 halt（`DHCSR=0x00010001`、`g_loop_count` 不涨），且 Flash 向量表
+`0x08000004=0x08000ea5` 与当前参考 ELF（`0x08000441`）不一致 ⇒ 板上跑的并非当前参考固件。
+重新 `probe-rs download` + `reset` 后实测：
+
+| 项 | 读数 | 判定 |
+|---|---|---|
+| 启动 | `g_boot_magic=0x594D4731`、`g_fault=0`、`g_shell_rc=0`、`g_loop_count` 持续涨（74 拍/s） | ✅ |
+| 链路 | `g_spi_healthy=1`、`g_spi_heal_n=0`、`g_spi_tx_n` 涨、`g_cmd_tx/g_cmd_rx` 均涨 | ✅ |
+| 时间/天气 | NTP `g_net_epoch=1798195280`（2026-12-25 18:41:20）、`g_net_dt_pkts`、`g_net_wd_pkts` 在涨、`g_net_code=1`、`g_net_temp_x10=91`、`g_city_ok=3` | ✅ |
+| 屏幕抓拍 | `18:41` / `12月25日 星期五` / `柳州市 9° 多云 高 13° 低 8°`，`9°` 圆圈在数字右上角 | ✅ |
 
 ## 四、回归证据（可复跑）
 

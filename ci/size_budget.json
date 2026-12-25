@@ -2,12 +2,12 @@
   "_comment": "尺寸预算闸门（ci/check_size_budget.py）的阈值口径。每一项的来历与调整规则见 docs/SIZE_BUDGET.md；改这里的数值必须在 commit message 里写明原因。",
 
   "stm32": {
-    "_flash": "内部 FLASH 2 MB；当前 bin 约 1.70 MB（81%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
+    "_flash": "内部 FLASH 2 MB；当前 bin 1,736,864 B（82.82%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
     "flash_total": 2097152,
     "flash_warn_ratio": 0.85,
     "flash_max_ratio": 0.90,
 
-    "_dtcm": "128 KB = .data+.bss + sbrk(16K) + 栈(32K) + heap0。heap0 实测峰值 31,920 B（2026-10-07），曾掉到 26.6 KB 即撞墙；保留 >= 36 KB（当前 38,480 B）",
+    "_dtcm": "128 KB = .data+.bss + sbrk(16K) + 栈(32K) + heap0。heap0 实测峰值 31,920 B（2026-10-07），曾掉到 26.6 KB 即撞墙；保留 >= 36 KB（当前 37,112 B，余 248 B）",
     "dtcm_bytes": 131072,
     "dtcm_heap0_min": 36864,
 
@@ -29,13 +29,13 @@
   },
 
   "esp32": {
-    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前约 1.26 MB（63%）。75% 黄灯、85% 红灯",
+    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前 1,325,616 B（63.21%）。75% 黄灯、85% 红灯",
     "flash_bytes": 4194304,
     "factory_partition": "factory",
     "app_warn_ratio": 0.75,
     "app_max_ratio": 0.85,
 
-    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 93.0%（余 9,189 B）、DRAM 86.0%（余 17,405 B）；阈值按各自余量给 3%~6% 增长空间",
+    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 92.99%（余 9,189 B）、DRAM 86.07%（余 17,357 B）；阈值按各自余量给 3%~6% 增长空间",
     "ram": {
       "IRAM":     { "warn_ratio": 0.94, "max_ratio": 0.97 },
       "DRAM":     { "warn_ratio": 0.90, "max_ratio": 0.94 },
