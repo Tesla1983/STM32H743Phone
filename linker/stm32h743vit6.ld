@@ -121,8 +121,10 @@ SECTIONS
    *   1. **DMA1/DMA2 无法访问 DTCM**（TCM 是 CPU 专有，不在总线矩阵从设备侧），
    *      所以 DMA 缓冲区绝不能沿用 .bss 所在的 DTCM；SRAM1 与 DMA1/DMA2 同属 D2 域；
    *   2. 不与 heap1（AXI SRAM，峰值 97%）抢空间 —— SRAM1 现在是**完全空闲**的 128 KB；
-   *   3. MPU region3 把 0x3000_0000 起 512 KB 配成 **CACHEABLE** ——
-   *      这正是台架要复现的场景（DMA 绕过 D-Cache 造成的静默不一致）。
+   *   3. 当前 MPU **region0** 把 SRAM1（0x3000_0000 起 128 KB）配成
+   *      **Normal 非缓存**（TEX=001, C=0/B=0，见 mpu.c），一致性由 MPU 保证；
+   *      早期（2026-10-04 台架）region3 曾把 0x3000_0000 起 512 KB 配为
+   *      CACHEABLE，台架据此复现过 DMA 绕过 D-Cache 的静默不一致，L3 重排后已改非缓存。
    *
    * ⚠ 与 .bss_ime 同样的两条位置陷阱：必须放在 `.bss` 输出段**之前**
    *   （否则被 `*(.bss*)` 通配吃掉，链接器不报错但静静不生效）；
@@ -167,9 +169,9 @@ SECTIONS
    *      .bss_dma 只用了 512 B，这里再占 16 KB 无压力；
    *   2. QSPI 的 indirect 收发是 **CPU 轮询 DR**（见 qspi_port.c，无 DMA），
    *      所以源缓冲只要在 CPU 能直访的地址上就行，不存在 DMA 可达性问题；
-   *   3. MPU region3 把 0x3000_0000 起配成 cacheable —— 而 CPU 刚写完这块缓冲
-   *      就要交给 QSPI 发走，缓存一致性靠 FORCEWT=1（写直达）保证，
-   *      与 .bss_dma 台架实测的"0/64 失配"是同一条依据。
+   *   3. 当前 MPU **region0** 把 SRAM1 配成非缓存（L3 重排后；早期 region3 为
+   *      cacheable，靠 FORCEWT=1 写直达，与 .bss_dma 台架"0/64 失配"同依据）。
+   *      QSPI 为 CPU 轮询 DR 无 DMA 可达性要求，放非缓存区无需缓存维护。
    *
    * ⚠ 两条位置陷阱同 .bss_dma：必须在 `.bss` 输出段**之前**（否则被 `*(.bss*)`
    *   通配静静吃掉），且 NOLOAD（16 KB 不占 bin 体积）。
@@ -244,8 +246,9 @@ SECTIONS
    * ⚠ 三条位置陷阱：
    *   1. 必须在 `.bss` 输出段**之前**（否则被 `*(.bss*)` 通配静静吃掉）；
    *   2. NOLOAD（8 KB 不占 bin 体积）；
-   *   3. MPU 必须把这 8 KB 配成**非缓存**（region1，编号小于覆盖整块 AXI 的 region2
-   *      才会生效）—— 否则 IDMA 写进来、CPU 读到的还是 D-Cache 里的旧行。 */
+   *   3. MPU 必须把这 8 KB 配成**非缓存**（**region7**，编号**大于**覆盖整块 AXI 的
+   *      region2 才会覆盖生效，见 mpu.c）—— 否则 IDMA 写进来、CPU 读到的还是
+   *      D-Cache 里的旧行。 */
   .bss_sd_dma (NOLOAD) :
   {
     . = ORIGIN(AXI) + LENGTH(AXI) - 0x2000;   /* AXI 尾部 8 KB */
@@ -261,10 +264,11 @@ SECTIONS
    * 放 **D2 域 SRAM3（0x3004_0000，32 KB）**，此前完全空闲。理由：
    *   1. 与 DMA1 同属 D2 域，DMA 读它不必跨域；且**不占 heap1（AXI）** ——
    *      heap1 刚回收 30 KB，不该再被 20 KB 吃回去；
-   *   2. MPU region3 把 0x3000_0000 起 512 KB 配成 cacheable，SRAM3 与 SRAM1 同区；
-   *      而 `tools/dma_check.py` 已在该区实测"CPU 写 → DMA 读" **0/64 失配**
-   *      （FORCEWT=1 让 CPU 写直达内存）—— 所以"CPU 渲染、DMA 读"这条路
-   *      在 SRAM3 上是有实证的，不是推断；
+   *   2. 当前 MPU **region4** 把 SRAM3（0x3004_0000，32 KB）配成**可缓存**
+   *      （SRAM1 已由 region0 单独配成非缓存，两者属性不同）；早期 region3 曾
+   *      覆盖 SRAM1~SRAM3 512 KB 为 cacheable，`tools/dma_check.py` 在该配置下
+   *      实测"CPU 写 → DMA 读" **0/64 失配**（FORCEWT=1 让 CPU 写直达内存）——
+   *      "CPU 渲染、DMA 读"在可缓存 SRAM3 上依赖该一致性策略，改 MPU 属性须重测；
    *   3. 与 .bss_ime / .bss_dma 同样的两条位置陷阱，必须照做：
    *      · 必须放在 `.bss` 输出段**之前**，否则被 `*(.bss*)` 通配静静吃掉；
    *      · 本段 NOLOAD。**本缓冲不需要在 board_startup.c 里清零**：每条 band 交给

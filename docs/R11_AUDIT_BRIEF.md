@@ -216,7 +216,7 @@
 
 **内存硬约束（冻结，不抬阈值）**
 
-- STM32 DTCM heap0 37,112 B / 最低门槛 36,864 B（仅余 248 B）；ESP32 IRAM 92.99%（余 9,189 B，距 94% 黄线 1,324 B）、DRAM 87.84%（余 15,149 B，距 90% 黄线 2,691 B）。阈值继续由 `ci/size_budget.json` + `ci/check_size_budget.py` 强制，冻结期间不得上调；新增全局变量必须先评估内存区域余量、DMA 可达性及缓存一致性：普通状态量优先使用合适的非 DTCM 区域（如 `.bss_sram2`），DMA 缓冲区必须遵循对应外设的专属内存布局。
+- STM32 DTCM heap0 37,112 B / 最低门槛 36,864 B（仅余 248 B）；ESP32 IRAM 92.99%（余 9,189 B，距 94% 黄线 1,324 B）、DRAM 87.84%（余 15,149 B，距 90% 黄线 2,691 B）。阈值继续由 `ci/size_budget.json` + `ci/check_size_budget.py` 强制，冻结期间不得上调；新增全局变量必须先评估内存区域余量、DMA 可达性及缓存一致性：普通状态量优先使用合适的非 DTCM 区域（如 `.bss_sram2`），DMA 缓冲区按外设可达性与 MPU 属性放置：SDMMC1 IDMA 固定 AXI 尾部 8 KB（Region 7 非缓存）；SRAM1 Region 0 非缓存，SRAM2 Region 3 / SRAM3 Region 4 可缓存须做缓存一致性维护。
 - ESP32 运行时低水位口径（采样时刻：2026-12-26 R16 全程 BT 回归期间，由 `uplink` 任务每 30 s 打点）：`堆=` 为 `esp_get_free_heap_size()` 瞬时值；`最小堆=` 为 `heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT)` 自启动以来最低值（45,912 B）；`最大连续=` 为 `heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT)` 瞬时最大连续块（49,152 B）。任务栈 8,448 B 从运行时堆分配，不计入静态 DRAM 表；uplink 任务栈余量：4,284 B / 8,448 B（`uxTaskGetStackHighWaterMark(NULL)` 实测，参数 `NULL` 表示当前任务）。
 
 **正常使用路径复核（R16 板上，全 PASS）**

@@ -18,7 +18,11 @@
 > 阈值由 `ci/size_budget.json` + `ci/check_size_budget.py` 强制，**不得为通过检查而上调警戒线**；
 > 新增全局变量必须先评估内存区域余量、DMA 可达性及缓存一致性：**普通状态量**优先使用合适的非 DTCM 区域（如 `.bss_sram2`），
 > 不得挤占 DTCM `.bss`/heap0（曾实测仅 +104 B 即挤爆 heap0 ⇒ 开机 HardFault）；
-> **DMA 缓冲区**必须遵循对应外设的专属内存布局（如 SDMMC1 IDMA 缓冲固定放在 AXI 尾部，非缓存 DMA 区见 SRAM1/SRAM3 分配）。
+> **DMA 缓冲区**必须遵循对应外设的专属内存布局与 MPU 属性（以 `third_party/BSP/MPU/mpu.c` 为准）：
+> - SDMMC1 IDMA 缓冲区固定放 AXI SRAM 尾部 8 KB（`.bss_sd_dma`），对应 MPU Region 7 **非缓存**；
+> - 普通 DMA 缓冲区按 DMA 控制器可达性在 SRAM1 / SRAM2 / SRAM3 间选择（DMA1/DMA2 不可访问 DTCM）；
+> - 当前 MPU：**SRAM1 = Region 0 非缓存**；**SRAM2 = Region 3 可缓存**；**SRAM3 = Region 4 可缓存**。
+>   可缓存区用作 DMA 缓冲必须做缓存一致性维护（写直达 FORCEWT=1 或 Clean/Invalidate），不能仅凭区域名称判断。
 
 ## 1. STM32H743VIT6（当前基线：2026-12-26，固件 bin `520faa13…` / 1,736,832 B）
 
