@@ -5,7 +5,8 @@
  * 本工程下一步要接 TF 卡（SDMMC + IDMA），而 SDMMC/IDMA 是**总线主设备**，
  * 会绕过 CPU 的 L1 D-Cache 直接读写内存。届时会同时出现两个方向的问题：
  *
- *   方向 ①：CPU 写 → DMA 读    —— 现在安全，因为 FORCEWT=1（写直达内存）
+ *   方向 ①：CPU 写 → DMA 读    —— SRAM1 由 MPU Region 0 配成非缓存区，
+ *                                由 MPU 保证 CPU 写对 DMA 可见（FORCEWT 仅独立检查）
  *   方向 ②：DMA 写 → CPU 读    —— **危险**：D-Cache 里可能还留着旧副本，
  *                                CPU 读到陈旧数据，且完全静默（不报错、不 HardFault）
  *
@@ -41,7 +42,7 @@
  *   3. **MEM2MEM 不能用循环模式**（HAL 头文件明确注明），用 DMA_NORMAL。
  *
  * 【三个用例与预期】（`words = 64`，即 256 B = 8 条 cache line）
- *   A  方向① CPU写→DMA读      ：预期 mismatch = 0     （FORCEWT 保证写直达）
+ *   A  方向① CPU写→DMA读      ：预期 mismatch = 0     （SRAM1 非缓存区；不检验 FORCEWT 效果）
  *   B  方向② DMA写→CPU读(不维护)：L3 前历史预期 64；**当前 L3 后预期 0**
  *                                 （SRAM1 已由 region0 配成非缓存）
  *   C  方向② + invalidate      ：预期 mismatch = 0     （证明补救办法有效）
@@ -75,7 +76,7 @@ extern volatile uint32_t g_dma_xfer_rc;     /* 最后一次 HAL_DMA_Start 返回
 extern volatile uint32_t g_dma_poll_rc;     /* 最后一次 HAL_DMA_PollForTransfer 返回值（HAL_OK=0；每轮重置） */
 
 extern volatile uint32_t g_dma_dcache_on;   /* 1 = D-Cache 已使能（SCB->CCR.DC） */
-extern volatile uint32_t g_dma_forcewt;     /* 1 = FORCEWT 已置位（SCB->CACR bit2） */
+extern volatile uint32_t g_dma_forcewt;     /* 1 = FORCEWT 已置位（SCB->CACR bit2；系统状态仅诊断） */
 
 extern volatile uint32_t g_dma_a_mismatch;  /* 用例 A：0xFFFFFFFF=本轮未完成，否则预期 0 */
 extern volatile uint32_t g_dma_b_mismatch;  /* 用例 B：0xFFFFFFFF=本轮未完成，否则预期 0（L3 前历史为 words） */

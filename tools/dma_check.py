@@ -4,7 +4,7 @@
 
 它回答三个问题（都在真机上、都是整数结论，不靠肉眼）：
 
-  ① 方向①：CPU 写 → DMA 读          预期失配 0      （FORCEWT=1 ⇒ CPU 写直达内存）
+  ① 方向①：CPU 写 → DMA 读          预期失配 0      （SRAM1 非缓存区；不检验 FORCEWT 效果）
   ② 方向②：DMA 写 → CPU 读（不维护） **判据随 MPU 配置而变，见下**
   ③ 方向②：DMA 写 → CPU 读（invalidate）预期失配 0  （证明补救办法有效）
 
@@ -35,12 +35,11 @@
 ------------
     0  本轮传输全部成功（case=2、init/xfer/poll_rc=0、无 0xFFFFFFFF 哨兵）
        且三个用例符合当前 MPU 配置（默认模式：①=0、②=0、③=0）
-    1  前置/本轮执行失败（内核没跑 / D-Cache 没开 / DMA 初始化或传输失败 /
-       case=3 或超时 / 存在未完成用例哨兵 / 符号重名 / 参数错误）
+    1  前置/本轮执行失败（内核没跑 / D-Cache 没开 / 独立 CCR 读取失败 /
+       DMA 初始化或传输失败 / case=3 或超时 / 未完成哨兵 / 符号重名 / 参数错误）
     2  ② 失配非零（默认模式 = L3 非缓存配置回归；历史模式 = 历史对照结果）
     3  ③ 失败（补救无效 —— 严重，架构结论要改写）
-    4  ① 失败（方向① 出乎意料，说明对 FORCEWT 的假设有误）
-    1  前置条件不满足（内核没在跑 / D-Cache 没开 / DMA 初始化失败 / 符号重名 / 参数错误）
+    4  ① 失败（方向① 出乎意料：CPU 写 → DMA 读 数据通路异常）
 """
 import sys
 import time
@@ -114,8 +113,10 @@ def judge(a_mis, b_mis, c_mis, legacy, words=WORDS,
         return 1, out
 
     if a_mis != 0:
-        out.append("[FAIL] 方向① 出乎意料地失败：CPU 写没能到达内存。")
-        out.append("       这说明对 FORCEWT 的假设有误 —— 先查 SCB->CACR.FORCEWT 是否真为 1。")
+        out.append("[FAIL] 方向① 失败：CPU 写 → DMA 读 数据不一致。")
+        out.append("       排查顺序：① DMA 传输状态（init/xfer/poll_rc）→ ② 源/目标地址与 .bss_dma 落点（SRAM1）")
+        out.append("       → ③ MPU 区域属性与数据通路。本台架缓冲区在 SRAM1 非缓存区，")
+        out.append("       不要把故障先归因于 FORCEWT（它仅独立读 SCB->CACR 检查，不作本台架通过条件）。")
         return 4, out
 
     if c_mis != 0:
@@ -152,7 +153,8 @@ def judge(a_mis, b_mis, c_mis, legacy, words=WORDS,
         return 2, out
 
     out.append("[HIST] 历史对照模式（--legacy-cache）：结论成立，三条同时为真（退出码 2，不作交付验收）：")
-    out.append("   · FORCEWT=1 ⇒ CPU 写必达内存，DMA 读方向**不需要**任何 cache 维护；")
+    out.append("   · 历史对照前提：L3 前 SRAM1 可缓存，依赖 FORCEWT=1 写直达使 CPU 写对 DMA 可见；")
+    out.append("     L3 后非缓存区改由 MPU 保证（本模式仅复现历史风险，退出码 2）。")
     if b_mis == words:
         out.append("   · DMA 写后 CPU 读到陈旧值（%d/%d 个字全部陈旧）⇒ 风险**真实存在**；" % (b_mis, words))
     else:

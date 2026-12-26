@@ -73,13 +73,13 @@ class TestDmaVerdict(unittest.TestCase):
 
     def test_forcewt_read_failure_reported(self):
         """审计 P2：SCB->CACR 读取失败仅 WARN（非通过条件），但须声明交叉检查未完成。"""
-        self.assertEqual(D.forcewt_note(1), D.forcewt_note(1))
+        ok_lines = "\n".join(D.forcewt_note(1))
+        self.assertIn("独立寄存器检查", ok_lines)
+        self.assertNotIn("[WARN]", ok_lines)
         warn_none = "\n".join(D.forcewt_note(None))
         self.assertIn("[WARN]", warn_none)
         self.assertIn("交叉检查未完成", warn_none)
         self.assertIn("[WARN]", "\n".join(D.forcewt_note(0)))
-        ok_lines = "\n".join(D.forcewt_note(1))
-        self.assertNotIn("[WARN]", ok_lines)
 
     def test_parse_args(self):
         self.assertIs(D.parse_args([]), False)

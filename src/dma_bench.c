@@ -51,7 +51,7 @@ volatile uint32_t g_dma_xfer_rc    = 0xFFu;         /* 最后一次 HAL_DMA_Star
 volatile uint32_t g_dma_poll_rc    = 0xFFu;         /* 最后一次 HAL_DMA_PollForTransfer 返回值 */
 
 volatile uint32_t g_dma_dcache_on  = 0;             /* 1 = D-Cache 使能（SCB->CCR.DC）*/
-volatile uint32_t g_dma_forcewt    = 0;             /* 1 = FORCEWT（SCB->CACR bit2）*/
+volatile uint32_t g_dma_forcewt    = 0;             /* 1 = FORCEWT（SCB->CACR bit2；系统状态，仅诊断）*/
 
 volatile uint32_t g_dma_a_mismatch = 0xFFFFFFFFu;   /* A 预期 0（CPU 写 → DMA 读）*/
 volatile uint32_t g_dma_b_mismatch = 0xFFFFFFFFu;   /* B 预期 0（L3 后 SRAM1 非缓存；L3 前历史为 words）*/
@@ -81,7 +81,7 @@ static uint32_t pat(uint32_t base, uint32_t i)
     return base ^ (i * 0x01010101u);
 }
 
-/* CPU 写源缓冲（普通写；FORCEWT=1 时直达内存）*/
+/* CPU 写源缓冲（普通写；SRAM1 为 MPU Region 0 非缓存区，写入直接落内存）*/
 static void fill_src(uint32_t base)
 {
     uint32_t i;
@@ -148,7 +148,7 @@ static uint32_t dma_copy(void)
     uint32_t          c0;
 
     /* 保证此前所有 CPU 写都已落到内存，再让 DMA 去读 —— 这是"提交缓冲区给 DMA"
-     * 的标准前序动作（本工程 FORCEWT=1，写本来就直达，但顺序语义靠 DSB 显式化）。 */
+     * 的标准前序动作（SRAM1 非缓存区，写入本来就到内存，但顺序语义仍靠 DSB 显式化）。 */
     __DSB();
 
     rc = HAL_DMA_Start(&s_hdma,
@@ -262,7 +262,9 @@ void run_dma_bench(void)
 
     /* ---- 用例 A：方向① CPU 写 → DMA 读（预期失配 0）----
      * CPU 填 src，DMA 搬到 dst，CPU 读 dst 与预期图案比对。
-     * 若 FORCEWT 真在起作用（CPU 写直达内存），DMA 读到的就是正确的 A 图案。 */
+     * 缓冲区在 SRAM1（MPU Region 0 非缓存）⇒ 本用例验证"SRAM1 非缓存区 CPU 写 →
+     * DMA 读"的数据通路一致性，**不单独证明 FORCEWT 生效**（FORCEWT 仅独立读
+     * SCB->CACR 检查、非通过条件；其效果需可缓存内存上的单独测试证明）。 */
     fill_src(DMA_PAT_A);
     if (dma_copy() == 0u)
     {
