@@ -214,5 +214,17 @@
 | R15-03 | **P2 城市映射歧义** | `time_weather.c`：城市名规范化（ASCII 小写、去空格/撇号/尾部“市”）后**整名相等**（不再 `strstr` 子串）；同名跨省加 `region` 线索：Yulin→广西玉林 `101300901` / 陕西榆林 `101110401`，Fuzhou→福建福州 `101230101` / 江西抚州 `101240401`（榆林/抚州码经 sojson API 核对）；解析 `region`/`regionName` 校验，缺失时不猜。实测 `柳州/广西 → 101300301` | ✅ 已实施（2026-12-26） |
 | R15-04 | **P2 HTTPS 真机验证 + 栈收敛** | 临时将 HTTPS 主源指到本网络可达的 `ipinfo.io` 实测：NTP 4943 ms → 归属地 DNS 5153 ms → 2.3 s 完成 TLS 握手+证书校验+JSON：`公网 IP 归属地: Nanning/Guangxi → 101300101`；`uxTaskGetStackHighWaterMark` 2028 B/6144（峰值 4116 B）⇒ 按"峰值×2 对齐 256"上调 `UPLINK_TASK_STACK_BYTES` 6144→8448，实测余量 4284 B；最小空闲堆 48,712 B、最大连续块 55,296 B。正式固件保留 ipwho.is 主源（本板网络 443 被拦，DNS 正常）+ HTTP ip-api 备份（给出地级市「柳州」，优于 ipinfo 的省会级「Nanning」） | ✅ 已验证（2026-12-26） |
 | R15-05 | **P3 接口限流处理** | 归属地 HTTP 429 时冷却 30 min 再试并日志告警，期间沿用当前/默认城市码；免费源配额属使用边界，记录在 README | ✅ 已实施（2026-12-26） |
-| R15-06 | **P3 文档基线同步** | `R11_AUDIT_BRIEF.md`（版本坐标+3.5 R15+回归证据）、`SIZE_BUDGET.md`、`ci/size_budget.json` 口径、本文件更新；STM32 bin 1,736,824 B（heap0 37,112 B 不变）、ESP32 bin 1,401,424 B（66.83%）、DRAM 109,415 B（87.83%） | ✅ 已实施（2026-12-26） |
+| R15-06 | **P3 文档基线同步** | `R11_AUDIT_BRIEF.md`（版本坐标+3.5 R15+回归证据）、`SIZE_BUDGET.md`、`ci/size_budget.json` 口径、本文件更新；STM32 bin 1,736,832 B（heap0 37,112 B 不变）、ESP32 bin 1,401,424 B（66.83%）、DRAM 109,415 B（87.83%） | ✅ 已实施（2026-12-26） |
 | R15-07 | **回归证据** | `bt_file_check --snap 0 --wait 45` 经 ingress 路径两轮均 B0–B6 全 PASS：256×152（116,790 B / 7,539 ms / 15.1 KB/s，ESP32 `spp_rx=consume=116790 drop=0 hwm=1847/2047 fail=0`）、最终固件 272×152（124,086 B / 7,776 ms / 15.6 KB/s，GET 无应答 0）；`bt_real_check` R0–R5 全 PASS；`bt_failover_check` PASS；`r11_bt_open_stress.py --rounds 20 --wait 12`：20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）。⚠ 未闭环缺口：无手机经真实 SPP 推 1 MB/3 MB 文件 | ⚠ 真实手机 SPP 验收待补 |
+
+## 第十六轮 R16（2026-12-26，审计三轮评估 + 收尾）
+
+审计基准 `058d3b4`（R15）。逐条核对结论：R15 方向正确、ingress 连续排空与 GeoIP 校时门控/城市消歧属实、内存红线属实、真实手机 SPP 未验收属实；P2「互斥量创建失败静默跳过加锁」与「`bt_file_name()` 不持锁」、P3「第 217 行 1,736,824 B」均准确。按用户要求跳过真实手机 SPP 推送，其余全部处理。
+
+| 编号 | 事项 | 内容 | 状态 |
+|---|---|---|---|
+| R16-01 | **P2 互斥量失败保护 + 删除无锁旧接口** | `bt_file.c/.h`：新增 `s_disabled`（初值 1）；`bt_file_init()` 检查 `xSemaphoreCreateRecursiveMutexStatic()` 返回值，失败则 `ESP_LOGE` 并保持 disabled，绝不静默退回无锁运行；`bt_lock()/bt_unlock()` 改为 `configASSERT(s_lock != NULL)` 直接取/给；全部对外 `bt_file_*` 入口与 SPP 回调在 disabled 时早退（open/test_open/get_chunk 返失败、status 返 IDLE、snapshot 清零）；删除全仓无调用者的无锁 `bt_file_name()` | ✅ 已实施（2026-12-26） |
+| R16-02 | **P3 文档数字修正** | 本文件第 217 行 `1,736,824 B` → `1,736,832 B`（与 `SIZE_BUDGET.md` / `R11_AUDIT_BRIEF.md` / `ci/firmware_reference.sha256` 一致） | ✅ 已实施（2026-12-26） |
+| R16-03 | **最终构建/预算/哈希/板上复核** | ESP32 重编重烧（1,401,984 B / 66.85%、IRAM 92.99%、DRAM 87.84% 余 15,149 B，预算 PASS）；STM32 固件未改，向量表 `0x08000441` 与参考 ELF 一致、`check_firmware_hash` 2/2；`bt_file_check --snap 0 --wait 45 --w 272 --h 152` B0–B6 全 PASS（124,086 B / 7,552 ms / 16.0 KB/s，`spp_rx=consume=124086 drop=0 hwm=2039/2047 fail=0`）、`bt_real_check` R0–R5、`bt_failover_check` PASS；宿主 `ci_check_host.sh` 13/13 两遍一致；板上抓屏 `18:56 柳州市 8° 多云 高 13° 低 6°` | ✅ 已验证（2026-12-26） |
+
+⚠ 仍未闭环（按用户决定不做）：手机经真实 SPP 推 1 MB / 3 MB 文件验收。当前以「自测源走 ingress 同路径 + 真机 OPEN/ABORT/重连/回退回归 + 20 轮 OPEN 压力」近似。

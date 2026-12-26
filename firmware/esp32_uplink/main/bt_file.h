@@ -51,6 +51,9 @@
  *   直接执行的，UART 回退命令在 uplink_cmd 任务里执行，而 bt_file_poll()
  *   还在命令任务与 bt_file_take()（SPI 取块路径）里都被调用 ⇒ 两个任务都会
  *   进 bt_file。凡对外的 bt_file_* 入口在内部递归互斥量 s_lock 下串行执行
+ *   2026-12-26 审计 P2：若 s_lock 静态创建失败，模块置 disabled 并拒绝全部
+   文件会话入口，绝不静默退回无锁运行；拼 $BT/$BS 帧一律用 bt_file_snapshot()，
+   无锁的 bt_file_name() 已删除（全仓无调用者）。
  *   （SPP 回调不取 s_lock，只走 s_spp_mux 保护的无锁 ingress 拷入）；
  *   ingress 环由 bt_file_poll() 一次调用**连续排空**（不再每 50 ms 只取 256 B），
  *   数据环满时把字节留在 ingress 当背压；ingress 真溢出丢字节时把会话置
@@ -127,7 +130,6 @@ uint32_t bt_file_next_seq(void);
 
 /* ---- 状态查询 ---- */
 bt_file_state_t bt_file_state(void);
-const char *bt_file_name(void);
 uint32_t bt_file_size(void);      /* 0 = 未知 */
 uint32_t bt_file_recv(void);      /* 已收字节（含尚未被取走的部分） */
 uint32_t bt_file_taken(void);     /* 已被 STM32 取走的字节 */

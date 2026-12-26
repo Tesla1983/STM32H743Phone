@@ -137,19 +137,20 @@ static int      s_has_last;
  * ------------------------------------------------------------------------- */
 static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;
+/* 2026-12-26 审计 P2：互斥量创建失败时禁用整个文件会话功能，
+ * 绝不退回"无锁继续跑"；所有对外入口在 s_disabled 时直接失败返回。 */
+static volatile uint8_t s_disabled = 1u;
 
 static void bt_lock(void)
 {
-    if (s_lock != NULL) {
-        (void)xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    }
+    configASSERT(s_lock != NULL);
+    (void)xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
 }
 
 static void bt_unlock(void)
 {
-    if (s_lock != NULL) {
-        (void)xSemaphoreGiveRecursive(s_lock);
-    }
+    configASSERT(s_lock != NULL);
+    (void)xSemaphoreGiveRecursive(s_lock);
 }
 
 /* ---------------------------------------------------------------------------
@@ -314,7 +315,7 @@ static int header_feed(uint8_t c)
  * ------------------------------------------------------------------------- */
 size_t bt_file_spp_push(const uint8_t *data, size_t len)
 {
-    if (data == NULL || len == 0u) {
+    if (s_disabled || data == NULL || len == 0u) {
         return 0u;
     }
     size_t w = 0u;
@@ -344,6 +345,9 @@ size_t bt_file_spp_push(const uint8_t *data, size_t len)
 
 void bt_file_spp_peer_event(bool on)
 {
+    if (s_disabled) {
+        return;
+    }
     portENTER_CRITICAL(&s_spp_mux);
     s_peer_evt = on ? 1u : 2u;
     portEXIT_CRITICAL(&s_spp_mux);
@@ -564,6 +568,9 @@ static void bt_file_poll_locked(void)
 
 void bt_file_poll(void)
 {
+    if (s_disabled) {
+        return;
+    }
     bt_lock();
     bt_file_poll_locked();
     bt_unlock();
@@ -605,6 +612,9 @@ static void session_reset(void)
 
 bool bt_file_open(void)
 {
+    if (s_disabled) {
+        return false;
+    }
     bt_lock();
     session_reset();
     s_state = BT_FILE_WAIT;
@@ -617,6 +627,9 @@ bool bt_file_open(void)
 
 void bt_file_abort(void)
 {
+    if (s_disabled) {
+        return;
+    }
     bt_lock();
     if (s_state == BT_FILE_IDLE) {
         bt_unlock();
@@ -629,7 +642,7 @@ void bt_file_abort(void)
 
 bool bt_file_test_open(unsigned w, unsigned h)
 {
-    if (w < 8u || w > BF_MAX_W || h < 8u || h > BF_MAX_H) {
+    if (s_disabled || w < 8u || w > BF_MAX_W || h < 8u || h > BF_MAX_H) {
         return false;
     }
     bt_lock();
@@ -653,7 +666,7 @@ bool bt_file_test_open(unsigned w, unsigned h)
  * ------------------------------------------------------------------------- */
 size_t bt_file_take(uint8_t *buf, size_t cap)
 {
-    if (buf == NULL || cap == 0u) {
+    if (s_disabled || buf == NULL || cap == 0u) {
         return 0u;
     }
     bt_lock();
@@ -686,6 +699,9 @@ size_t bt_file_take(uint8_t *buf, size_t cap)
  * ------------------------------------------------------------------------- */
 uint32_t bt_file_next_seq(void)
 {
+    if (s_disabled) {
+        return 0u;
+    }
     uint32_t v;
     bt_lock();
     v = s_seq;
@@ -695,7 +711,7 @@ uint32_t bt_file_next_seq(void)
 
 int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
 {
-    if (buf == NULL || out_len == NULL || cap < BT_FILE_CHUNK_MAX) {
+    if (s_disabled || buf == NULL || out_len == NULL || cap < BT_FILE_CHUNK_MAX) {
         return -1;
     }
     int rc = 0;
@@ -743,6 +759,9 @@ int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
  * ------------------------------------------------------------------------- */
 bt_file_state_t bt_file_state(void)
 {
+    if (s_disabled) {
+        return BT_FILE_IDLE;
+    }
     bt_file_state_t st;
     bt_lock();
     st = (bt_file_state_t)s_state;
@@ -750,11 +769,11 @@ bt_file_state_t bt_file_state(void)
     return st;
 }
 
-/* 返回 s_name 指针（不加锁，供日志/兼容；拼帧请用 bt_file_snapshot）。 */
-const char *bt_file_name(void)               { return s_name; }
-
 uint32_t bt_file_size(void)
 {
+    if (s_disabled) {
+        return 0u;
+    }
     uint32_t v;
     bt_lock();
     v = s_size;
@@ -764,6 +783,9 @@ uint32_t bt_file_size(void)
 
 uint32_t bt_file_recv(void)
 {
+    if (s_disabled) {
+        return 0u;
+    }
     uint32_t v;
     bt_lock();
     v = s_taken;
@@ -775,6 +797,9 @@ uint32_t bt_file_taken(void)                 { return bt_file_recv(); }
 
 bool bt_file_is_open(void)
 {
+    if (s_disabled) {
+        return false;
+    }
     bool open;
     bt_lock();
     open = (s_state == BT_FILE_WAIT || s_state == BT_FILE_RECV);
@@ -784,6 +809,9 @@ bool bt_file_is_open(void)
 
 void bt_file_set_peer_connected(bool on)
 {
+    if (s_disabled) {
+        return;
+    }
     bt_lock();
     s_peer = on;
     bt_unlock();
@@ -791,6 +819,9 @@ void bt_file_set_peer_connected(bool on)
 
 bool bt_file_peer_connected(void)
 {
+    if (s_disabled) {
+        return false;
+    }
     bool v;
     bt_lock();
     v = s_peer;
@@ -800,7 +831,11 @@ bool bt_file_peer_connected(void)
 
 void bt_file_snapshot(bt_file_status_t *out)
 {
-    if (out == NULL) {
+    if (s_disabled || out == NULL) {
+        if (out != NULL) {
+            memset(out, 0, sizeof(*out));
+            out->state = (int)BT_FILE_IDLE;
+        }
         return;
     }
     bt_lock();
@@ -817,6 +852,12 @@ void bt_file_init(void)
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
     }
+    if (s_lock == NULL) {
+        s_disabled = 1u;
+        ESP_LOGE(TAG, "递归互斥量创建失败：禁用蓝牙文件会话（不退回无锁运行）");
+        return;
+    }
+    s_disabled = 0u;
     bt_lock();
     session_reset();
     bt_unlock();

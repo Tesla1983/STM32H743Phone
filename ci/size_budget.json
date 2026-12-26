@@ -29,13 +29,13 @@
   },
 
   "esp32": {
-    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前 1,401,424 B（66.83%）。75% 黄灯、85% 红灯",
+    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前 1,401,984 B（66.85%）。75% 黄灯、85% 红灯",
     "flash_bytes": 4194304,
     "factory_partition": "factory",
     "app_warn_ratio": 0.75,
     "app_max_ratio": 0.85,
 
-    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 92.99%（余 9,189 B）、DRAM 87.83%（余 15,165 B）；阈值按各自余量给 3%~6% 增长空间",
+    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 92.99%（余 9,189 B）、DRAM 87.84%（余 15,149 B）；阈值按各自余量给 3%~6% 增长空间",
     "ram": {
       "IRAM":     { "warn_ratio": 0.94, "max_ratio": 0.97 },
       "DRAM":     { "warn_ratio": 0.90, "max_ratio": 0.94 },

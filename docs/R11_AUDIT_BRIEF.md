@@ -17,7 +17,7 @@
 | 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、R15（见仓库 HEAD 提交信息） |
 | STM32 固件 | `build/ymgui-h743.bin` sha256 `520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1`（1,736,832 B，FLASH 82.82%，heap0 37,112 B） |
 | STM32 ELF | sha256 `93dfcd8639f77b7577331a964e7dd432fbc8f3635eba0c5edae5072af530a7e7a` |
-| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,424 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
+| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,984 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
 | 板上一致性 | 2026-12-26 双端重烧（R15）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301） |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）均 **success**；R15 见最新 Actions Run |
 
@@ -191,15 +191,23 @@
 - `bt_file_check.py --snap 0 --wait 45` 经 ingress 路径两轮均 **B0–B6 全 PASS**：256×152（116,790 B / 7,539 ms / 15.1 KB/s，ESP32 日志 `spp_rx=116790 drop=0 consume=116790 hwm=1847/2047 fail=0`）、最终固件 272×152（124,086 B / 7,776 ms / 15.6 KB/s，GET 无应答 0）；
 - `bt_real_check.py` R0–R5 全 PASS；`bt_failover_check.py` PASS（0 项失败）；
 - `r11_bt_open_stress.py --rounds 20 --wait 12`：20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）；
-- `check_size_budget.py` stm32 / esp32 均 PASS：STM32 bin 1,736,832 B（82.82%，heap0 37,112 B 不变）；ESP32 bin 1,401,424 B（66.83%）、IRAM 92.99%、DRAM 87.83%（余 15,165 B）。
+- `check_size_budget.py` stm32 / esp32 均 PASS：STM32 bin 1,736,832 B（82.82%，heap0 37,112 B 不变）；ESP32 bin 1,401,984 B（66.85%）、IRAM 92.99%、DRAM 87.84%（余 15,149 B）。
 - **仍未闭环的验证缺口（如实）**：无手机经真实 SPP 推 1 MB/3 MB 文件；当前由"自测源走 ingress 同路径 + 真机 OPEN/ABORT/重连/回退回归"近似，彻底关闭需手机串口 App 配合观察 `spp_rx/drop/hwm`。
+
+### 3.6 R16 收尾（2026-12-26，审计三轮评估）
+
+审计基准 `058d3b4`：除「真实手机 SPP 1 MB/3 MB 验收未做」外，逐条核对均准确。按用户决定跳过手机 SPP，其余处理如下：
+
+- **P2**：`bt_file.c` 互斥量创建失败保护——`s_disabled` 初值 1，`bt_file_init()` 检查 `xSemaphoreCreateRecursiveMutexStatic()` 返回值，失败即 `ESP_LOGE` 并禁用全部文件会话入口（绝不静默无锁运行）；`bt_lock()` 改为 `configASSERT(s_lock != NULL)`；删除全仓无调用者的无锁 `bt_file_name()`。
+- **P3**：`IMPROVEMENT_BACKLOG.md` 第 217 行 `1,736,824 B` → `1,736,832 B`。
+- **最终复核**：ESP32 重编重烧（1,401,984 B / 66.85%，IRAM 92.99%、DRAM 87.84% 余 15,149 B）；STM32 固件未改，向量表 `0x08000441` 与参考 ELF 一致，哈希 2/2；启动日志 `bt_file 就绪（环 16384 字节，入口互斥已启用）`；`bt_file_check` B0–B6 全 PASS（124,086 B / 7,552 ms / 16.0 KB/s，`spp_rx=consume=124086 drop=0 hwm=2039/2047 fail=0`）、`bt_real_check` R0–R5、`bt_failover_check` PASS；归属地第 1 次 HTTPS 失败后 60 s HTTP 备份成功 `柳州/广西 → 101300301`；板上抓屏 `18:56 柳州市 8° 多云 高 13° 低 6°`；最小空闲堆 45,912 B / 最大连续块 49,152 B。
 
 ## 四、回归证据（可复跑）
 
 `bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同）；
 `ci/check_build_inputs.py` 2/2；`ci/check_size_budget.py stm32 build/ymgui-h743.elf build/ymgui-h743.bin`
 PASS（FLASH 82.82%，heap0 37,112 B）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2
-（`520faa13… / a6e310c7…`）；`ci/check_size_budget.py esp32 firmware/esp32_uplink` PASS（66.83% / DRAM 87.83%）；
+（`520faa13… / a6e310c7…`）；`ci/check_size_budget.py esp32 firmware/esp32_uplink` PASS（66.85% / DRAM 87.84%）；
 R15 BT 回归：`bt_file_check` B0–B6、`bt_real_check` R0–R5、`bt_failover_check` PASS、20 轮 stress 20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）。
 
 **诊断工具**：`tools/r11_open_freeze_probe.py`（离线复现器）、`tools/r11_bt_open_stress.py`（含新对账量
