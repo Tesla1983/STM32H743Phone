@@ -7,7 +7,7 @@
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
 > R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
 > R14 归属地重试 + HTTPS 主源 ✅；R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环；
-> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）**。
+> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后仅修测试工具与文档，DMA 台架重复运行假通过已闭环（2026-12-27，见 3.7）**。
 > 运行状态及动态资源数据来自板上实测，固件尺寸与哈希来自构建记录（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
@@ -16,8 +16,8 @@
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
 | 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、`058d3b4`（R15 审计评估与修复）、`05c90a2`（R16 固件基线）、`b73e3bc`（交付文档冻结，tag `r16-freeze`） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1`（1,736,832 B，FLASH 82.82%，heap0 37,112 B） |
-| STM32 ELF | sha256 `a6e310c73d8c9da643af037439d615ae4335bdfe49fd18cd3bee98da640a6656` |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d`（1,736,920 B，FLASH 82.82%，heap0 37,112 B） |
+| STM32 ELF | sha256 `38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02` |
 | ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,984 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
 | 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301） |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）、`51926657450`（058d3b4 / R15）、`51937938392`（05c90a2 / R16，Run #118）均 **success** |
@@ -192,7 +192,7 @@
 - `bt_file_check.py --snap 0 --wait 45` 经 ingress 路径两轮均 **B0–B6 全 PASS**：256×152（116,790 B / 7,539 ms / 15.1 KB/s，ESP32 日志 `spp_rx=116790 drop=0 consume=116790 hwm=1847/2047 fail=0`）、最终固件 272×152（124,086 B / 7,776 ms / 15.6 KB/s，GET 无应答 0）；
 - `bt_real_check.py` R0–R5 全 PASS；`bt_failover_check.py` PASS（0 项失败）；
 - `r11_bt_open_stress.py --rounds 20 --wait 12`：20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）；
-- `check_size_budget.py` stm32 / esp32 均 PASS：STM32 bin 1,736,832 B（82.82%，heap0 37,112 B 不变）；ESP32 bin 1,401,984 B（66.85%）、IRAM 92.99%、DRAM 87.84%（余 15,149 B）。
+- `check_size_budget.py` stm32 / esp32 均 PASS：STM32 bin 1,736,920 B（82.82%，heap0 37,112 B 不变）；ESP32 bin 1,401,984 B（66.85%）、IRAM 92.99%、DRAM 87.84%（余 15,149 B）。
 - **仍未闭环的验证缺口（如实）**：无手机经真实 SPP 推 1 MB/3 MB 文件；当前由"自测源走 ingress 同路径 + 真机 OPEN/ABORT/重连/回退回归"近似，彻底关闭需手机串口 App 配合观察 `spp_rx/drop/hwm`。
 
 ### 3.6 R16 收尾（2026-12-26，审计三轮评估）
@@ -200,7 +200,7 @@
 审计基准 `058d3b4`：除「真实手机 SPP 1 MB/3 MB 验收未做」外，逐条核对均准确。按用户决定跳过手机 SPP，其余处理如下：
 
 - **P2**：`bt_file.c` 互斥量创建失败保护——`s_disabled` 初值 1，`bt_file_init()` 检查 `xSemaphoreCreateRecursiveMutexStatic()` 返回值，失败即 `ESP_LOGE` 并禁用全部文件会话入口（绝不静默无锁运行）；`bt_lock()` 改为 `configASSERT(s_lock != NULL)`；删除全仓无调用者的无锁 `bt_file_name()`。
-- **P3**：`IMPROVEMENT_BACKLOG.md` 第 217 行 `1,736,824 B` → `1,736,832 B`。
+- **P3**：`IMPROVEMENT_BACKLOG.md` 第 217 行 `1,736,824 B` → `1,736,920 B`。
 - **最终复核**：ESP32 重编重烧（1,401,984 B / 66.85%，IRAM 92.99%、DRAM 87.84% 余 15,149 B）；STM32 固件未改，向量表 `0x08000441` 与参考 ELF 一致，哈希 2/2；启动日志 `bt_file 就绪（环 16384 字节，入口互斥已启用）`；`bt_file_check` B0–B6 全 PASS（124,086 B / 7,552 ms / 16.0 KB/s，`spp_rx=consume=124086 drop=0 hwm=2039/2047 fail=0`）、`bt_real_check` R0–R5、`bt_failover_check` PASS；归属地第 1 次 HTTPS 失败后 60 s HTTP 备份成功 `柳州/广西 → 101300301`；板上抓屏 `18:56 柳州市 8° 多云 高 13° 低 6°`；最小空闲堆 45,912 B / 最大连续块 49,152 B。
 
 ### 3.7 R16 交付冻结基线（2026-12-26）
@@ -209,8 +209,8 @@
 
 | 项 | 值 |
 |---|---|
-| STM32 bin | `520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1`（1,736,832 B，FLASH 82.82%，`ci/firmware_reference.sha256` CI 复现基线） |
-| STM32 ELF | `a6e310c73d8c9da643af037439d615ae4335bdfe49fd18cd3bee98da640a6656`（1,902,652 B） |
+| STM32 bin | `849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d`（1,736,920 B，FLASH 82.82%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +88 B 仅来自 DMA 诊断台架每轮重置，业务固件未变） |
+| STM32 ELF | `38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02`（1,902,652 B） |
 | ESP32 bin | `261868ff142e9ecbac56d84c897d53b6f49032bf9f84d4ceebb2d50bd2ea5baf`（1,401,984 B，66.85%；本地 `sdkconfig.defaults.local` 真实凭据构建，含构建时间，仅记录板上实测值，不作 CI 复现基线；CI 用占位凭据仅验编译/预算） |
 | 构建环境 | Arm GNU Toolchain 14.3.Rel1 (14.3.1)、ESP-IDF v6.1 (`E:\esp\.espressif\v6.1\esp-idf`)、probe-rs 0.29.1、CMake/Ninja；烧录 `probe-rs download`+`reset`（STM32）、`tools/flash.sh COM7`（ESP32） |
 
@@ -246,8 +246,16 @@ CI 不执行板级 `tools/dma_check.py`，以下为板上实测（默认模式�
 | 未知参数 | 1 | FAIL（正确拒绝） |
 
 宿主侧轻量判定单元测试 `tools/dma_check_host_test.py`（`judge()`/`parse_args()` 纯函数，无需开发板，
-已接入 CI `host-check` job）：6 项覆盖 0/1/17/64 失配、①/③ 失败、历史模式永不 PASS、参数解析；
-编写时还抓出并修正了「方向①③中性信息误带 `[PASS]` 前缀」的输出隐患。
+已接入 CI `host-check` job）：8 项覆盖 0/1/17/64 失配、①/③ 失败、历史模式永不 PASS、参数解析，
+以及「首轮成功、次轮 DMA 传输失败（case=3/rc 非零/0xFFFFFFFF 哨兵）绝不沿用旧值」。
+**2026-12-27 P1 闭环**：`run_dma_bench()` 每轮重置三路 mismatch / 位图 / HAL 返回码，
+任一用例 DMA 传输失败即 `g_dma_case=3` 并返回；`judge()` 前置校验 case/rc/哨兵，
+`dma_bench_init()` 就绪快路径同步刷新 `g_dma_init_rc=HAL_OK`（上板连续 3 轮实测抓出并修正）。
+测试：连续 3 轮 PASS rc=0；板端注入旧状态（b=123/case=3/xfer_rc=1）后下一轮仍重新计算得 0；
+模拟第二轮 case=3/xfer_rc=1、哨兵 → rc=1，b_mis=64/17 → rc=2。
+**P2 FORCEWT 口径**：本台架缓冲区在 SRAM1（Region 0 非缓存），方向① 失配 0 证明的是
+SRAM1 非缓存 DMA 区一致性，不能单独证明 FORCEWT 生效；FORCEWT 仅独立读 SCB->CACR 检查，
+不作为台架通过条件（其效果需可缓存内存上的单独测试证明）。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 

@@ -177,6 +177,7 @@ static uint32_t dma_bench_init(void)
 {
     if (s_ready != 0u)
     {
+        g_dma_init_rc = (uint32_t)HAL_OK;   /* 已就绪：每轮都刷新本轮初始化状态 */
         return 1u;
     }
 
@@ -223,6 +224,22 @@ void run_dma_bench(void)
     }
     g_dma_test = 0u;                 /* 先清，保证单次触发 */
 
+    /* ---- 每轮开始重置全部诊断量（2026-12-27 审计 P1）----
+     * 三个 mismatch 用 0xFFFFFFFF 作"本轮未完成"哨兵；任何一次 DMA 启动/传输
+     * 失败都必须让本轮 g_dma_case=3 并返回，绝不能沿用上一轮残留的 0 失配。
+     * ⚠ 不新增 DTCM .bss 变量（heap0 仅余 248 B），复用现有诊断量。 */
+    g_dma_case = 0u;
+    g_dma_init_rc = 0xFFu;
+    g_dma_xfer_rc = 0xFFu;
+    g_dma_poll_rc = 0xFFu;
+    g_dma_cyc     = 0u;
+    g_dma_a_mismatch = 0xFFFFFFFFu;
+    g_dma_b_mismatch = 0xFFFFFFFFu;
+    g_dma_c_mismatch = 0xFFFFFFFFu;
+    g_dma_a_fresh_lo = g_dma_a_fresh_hi = 0u;
+    g_dma_b_fresh_lo = g_dma_b_fresh_hi = 0u;
+    g_dma_c_fresh_lo = g_dma_c_fresh_hi = 0u;
+
     /* 先把两个缓冲区的 cache 行作废，让用例 A 的比对从内存取值（干净起点）。
      * 否则上一轮遗留的缓存内容可能让 A 假通过/假失败。 */
     SCB_InvalidateDCache_by_Addr((uint32_t *)s_src, (int32_t)sizeof(s_src));
@@ -247,10 +264,12 @@ void run_dma_bench(void)
      * CPU 填 src，DMA 搬到 dst，CPU 读 dst 与预期图案比对。
      * 若 FORCEWT 真在起作用（CPU 写直达内存），DMA 读到的就是正确的 A 图案。 */
     fill_src(DMA_PAT_A);
-    if (dma_copy() != 0u)
+    if (dma_copy() == 0u)
     {
-        g_dma_a_mismatch = count_mismatch(DMA_PAT_A, &g_dma_a_fresh_lo, &g_dma_a_fresh_hi);
+        g_dma_case = 3u;             /* 用例 A 传输失败：本轮整体失败，不沿用旧值 */
+        return;
     }
+    g_dma_a_mismatch = count_mismatch(DMA_PAT_A, &g_dma_a_fresh_lo, &g_dma_a_fresh_hi);
 
     /* ---- 用例 B：方向② DMA 写 → CPU 读，**不做任何 cache 维护**
      * （L3 后 SRAM1 非缓存 ⇒ 预期失配 0；L3 前可缓存历史预期 = words）----
@@ -259,26 +278,30 @@ void run_dma_bench(void)
      * 这就是"总线主设备写内存、CPU 读陈旧值"的静默数据损坏模型。 */
     prime_dst_cache();               /* 把 dst 的 A 图案读进 D-Cache */
     fill_src(DMA_PAT_B);
-    if (dma_copy() != 0u)
+    if (dma_copy() == 0u)
     {
-        g_dma_b_mismatch = count_mismatch(DMA_PAT_B, &g_dma_b_fresh_lo, &g_dma_b_fresh_hi);
+        g_dma_case = 3u;             /* 用例 B 传输失败 */
+        return;
     }
+    g_dma_b_mismatch = count_mismatch(DMA_PAT_B, &g_dma_b_fresh_lo, &g_dma_b_fresh_hi);
 
     /* ---- 用例 C：与 B 完全相同，但**加一次 invalidate**（预期失配 0）----
      * 这是 B 的对照实验：如果 C 也失败，说明问题不在 cache 而在我别处写错了；
      * 只有"B 失败 + C 通过"才能证明 invalidate 是有效补救。 */
     prime_dst_cache();
     fill_src(DMA_PAT_C);
-    if (dma_copy() != 0u)
+    if (dma_copy() == 0u)
     {
-        /* 标准补救动作：作废目标区缓存行（clean 不必要 —— CPU 没写过 dst），
-         * 顺序 __DSB → invalidate → __DSB → __ISB，保证后续读一定取自内存。 */
-        __DSB();
-        SCB_InvalidateDCache_by_Addr((uint32_t *)s_dst, (int32_t)sizeof(s_dst));
-        __DSB();
-        __ISB();
-        g_dma_c_mismatch = count_mismatch(DMA_PAT_C, &g_dma_c_fresh_lo, &g_dma_c_fresh_hi);
+        g_dma_case = 3u;             /* 用例 C 传输失败 */
+        return;
     }
+    /* 标准补救动作：作废目标区缓存行（clean 不必要 —— CPU 没写过 dst），
+     * 顺序 __DSB → invalidate → __DSB → __ISB，保证后续读一定取自内存。 */
+    __DSB();
+    SCB_InvalidateDCache_by_Addr((uint32_t *)s_dst, (int32_t)sizeof(s_dst));
+    __DSB();
+    __ISB();
+    g_dma_c_mismatch = count_mismatch(DMA_PAT_C, &g_dma_c_fresh_lo, &g_dma_c_fresh_hi);
 
-    g_dma_case = 2u;                 /* 三个用例都跑完了 */
+    g_dma_case = 2u;                 /* 三个用例全部传输成功且均已算出失配 */
 }

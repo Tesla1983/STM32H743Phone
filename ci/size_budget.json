@@ -2,7 +2,7 @@
   "_comment": "尺寸预算闸门（ci/check_size_budget.py）的阈值口径。每一项的来历与调整规则见 docs/SIZE_BUDGET.md；改这里的数值必须在 commit message 里写明原因。",
 
   "stm32": {
-    "_flash": "内部 FLASH 2 MB；当前 bin 1,736,832 B（82.82%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
+    "_flash": "内部 FLASH 2 MB；当前 bin 1,736,920 B（82.82%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
     "flash_total": 2097152,
     "flash_warn_ratio": 0.85,
     "flash_max_ratio": 0.90,

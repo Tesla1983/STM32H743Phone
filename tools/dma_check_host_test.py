@@ -67,6 +67,42 @@ class TestDmaVerdict(unittest.TestCase):
         self.assertIsNone(D.parse_args(["--bogus"]))
         self.assertIsNone(D.parse_args(["--legacy-cache", "--bogus"]))
 
+    def test_repeat_run_stale_result_never_passes(self):
+        """审计 P1：第一轮成功、第二轮某个 DMA 用例传输失败时，绝不沿用第一轮 0 失配。"""
+        # 第一轮：三用例全 0、case=2、HAL 返回码全 0 ⇒ PASS
+        rc1, _ = D.judge(0, 0, 0, False, case=2, init_rc=0, xfer_rc=0, poll_rc=0)
+        self.assertEqual(rc1, 0)
+
+        # 第二轮：B 用例传输失败，导致 g_dma_case=3、xfer_rc!=0，
+        # 且 B/C 的 mismatch 保持 0xFFFFFFFF 未完成哨兵；旧值 0 不得被沿用
+        rc2, lines2 = D.judge(0, 0xFFFFFFFF, 0xFFFFFFFF, False,
+                              case=3, init_rc=0, xfer_rc=1, poll_rc=0)
+        self.assertEqual(rc2, 1, "第二轮传输失败不得返回 0")
+        self.assertTrue(any("[FAIL]" in l for l in lines2))
+        self.assertFalse(any("[PASS]" in l for l in lines2))
+
+        # 极端情形：固件忘了重置 mismatch，第二轮 B 仍是上一轮的 0，
+        # 但 case=3 / xfer_rc!=0 仍必须让本轮失败
+        rc3, lines3 = D.judge(0, 0, 0, False,
+                              case=3, init_rc=0, xfer_rc=1, poll_rc=0)
+        self.assertEqual(rc3, 1, "case=3 时即便 mismatch 残留为 0 也必须失败")
+        self.assertFalse(any("[PASS]" in l for l in lines3))
+
+    def test_hal_rc_and_sentinel_always_fail(self):
+        """任何 HAL 返回码非零、case 非 2、或 0xFFFFFFFF 哨兵，都返回 1。"""
+        for kwargs in (
+            dict(case=1, init_rc=1),
+            dict(case=2, init_rc=0, xfer_rc=1, poll_rc=0),
+            dict(case=2, init_rc=0, xfer_rc=0, poll_rc=1),
+            dict(case=0),
+            dict(a_mis=0xFFFFFFFF),
+        ):
+            args = dict(a_mis=0, b_mis=0, c_mis=0, legacy=False)
+            args.update(kwargs)
+            rc, lines = D.judge(**args)
+            self.assertEqual(rc, 1, "异常状态 %s 必须返回 1" % kwargs)
+            self.assertTrue(any("[FAIL]" in l for l in lines))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

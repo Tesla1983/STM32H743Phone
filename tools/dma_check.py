@@ -20,6 +20,12 @@
       SRAM1 用 region0 也生效，是因为它不与其它 region 重叠；
       真要"压住"某个大 region，编号必须比它大（L2-4 的 AXI 8 KB 用的就是 region7）。
 
+★ FORCEWT 证明范围（2026-12-27 审计 P2）：
+    本台架缓冲区在 SRAM1（MPU Region 0 非缓存），方向① 失配 0 证明的是
+    **SRAM1 非缓存 DMA 区的一致性**，不能单独证明 FORCEWT 生效。
+    FORCEWT 只作为独立寄存器状态打印/检查（SCB->CACR bit2），不作为本台架
+    通过条件；若需验证 FORCEWT 对可缓存内存的实际效果，须另设对应测试。
+
 用法
 ----
     python tools/dma_check.py              # 默认 R16 验收：② 必须 0
@@ -27,7 +33,10 @@
 
 判定与退出码
 ------------
-    0  三个用例符合当前 MPU 配置（默认模式：①=0、②=0、③=0）
+    0  本轮传输全部成功（case=2、init/xfer/poll_rc=0、无 0xFFFFFFFF 哨兵）
+       且三个用例符合当前 MPU 配置（默认模式：①=0、②=0、③=0）
+    1  前置/本轮执行失败（内核没跑 / D-Cache 没开 / DMA 初始化或传输失败 /
+       case=3 或超时 / 存在未完成用例哨兵 / 符号重名 / 参数错误）
     2  ② 失配非零（默认模式 = L3 非缓存配置回归；历史模式 = 历史对照结果）
     3  ③ 失败（补救无效 —— 严重，架构结论要改写）
     4  ① 失败（方向① 出乎意料，说明对 FORCEWT 的假设有误）
@@ -81,14 +90,29 @@ def parse_args(args):
     return "--legacy-cache" in args
 
 
-def judge(a_mis, b_mis, c_mis, legacy, words=WORDS):
-    """纯判定：输入三条用例的失配字数与模式，返回 (退出码, 结论文本行列表)。
+def judge(a_mis, b_mis, c_mis, legacy, words=WORDS,
+          case=2, init_rc=0, xfer_rc=0, poll_rc=0):
+    """纯判定：输入三条用例的失配字数、本轮执行状态与模式，返回 (退出码, 结论文本行列表)。
 
+    先校验本轮执行状态（case / HAL 返回码 / 未完成哨兵），任何异常一律返回 1，
+    绝不沿用上一轮残留的 0 失配；再校验三条用例失配：
     R16 默认验收严格要求 0/0/0；② 非零一律返回 2（不留半对半放行）。
     --legacy-cache 仅作历史对照，退出码恒为 2，不作交付验收。
     宿主测试 tools/dma_check_host_test.py 直接调用本函数，无需开发板。
     """
     out = []
+    if case != 2 or init_rc != 0 or xfer_rc != 0 or poll_rc != 0:
+        out.append("[FAIL] 本轮台架执行失败（不得沿用旧结果）：g_dma_case=%d "
+                   "init_rc=%d xfer_rc=%d poll_rc=%d（0=HAL_OK，3=某用例 DMA 传输失败）"
+                   % (case, init_rc, xfer_rc, poll_rc))
+        return 1, out
+
+    if 0xFFFFFFFF in (a_mis, b_mis, c_mis):
+        out.append("[FAIL] 存在未完成用例（0xFFFFFFFF 哨兵）：A=%d B=%d C=%d —— "
+                   "本轮结果无效，检查 run_dma_bench() 是否在 DMA 失败时提前返回"
+                   % (a_mis, b_mis, c_mis))
+        return 1, out
+
     if a_mis != 0:
         out.append("[FAIL] 方向① 出乎意料地失败：CPU 写没能到达内存。")
         out.append("       这说明对 FORCEWT 的假设有误 —— 先查 SCB->CACR.FORCEWT 是否真为 1。")
@@ -202,17 +226,17 @@ def main():
     bench.wr("g_dma_case", [0])
     bench.wr("g_dma_test", [1])
 
-    # ---- 等跑完（轮询 g_dma_case，最多 3 秒；期间不读其他变量以免干扰）----
+    # ---- 等跑完（轮询 g_dma_case，最多 3 秒；2=全部成功 3=某用例传输失败）----
     case = 0
     for _ in range(60):
         time.sleep(0.05)
         case = rd1("g_dma_case")
-        if case == 2:
+        if case in (2, 3):
             break
     if case != 2:
-        print("[FAIL] 台架没跑完（g_dma_case = %d，1=初始化失败）" % case)
-        if case == 1:
-            print("       g_dma_init_rc = %d" % rd1("g_dma_init_rc"))
+        print("[FAIL] 台架本轮未通过（g_dma_case = %d，1=初始化失败 3=某用例 DMA 传输失败）" % case)
+        print("       init_rc=%d xfer_rc=%d poll_rc=%d"
+              % (rd1("g_dma_init_rc"), rd1("g_dma_xfer_rc"), rd1("g_dma_poll_rc")))
         return 1
 
     # ---- 收集结果 ----
@@ -249,6 +273,12 @@ def main():
              "%08X" % cacr if cacr is not None else "读取失败"))
     if hw_dc is not None:
         print("  寄存器读出：D-Cache=%d  FORCEWT=%d" % (hw_dc, hw_forcewt))
+    if hw_forcewt is not None and hw_forcewt != 1:
+        print("  [WARN] FORCEWT=0：本台架缓冲区在 SRAM1 非缓存区，故不作为通过条件；")
+        print("         但系统设定若要求 FORCEWT=1，需独立检查 SCB->CACR 与写直达路径。")
+    else:
+        print("  说明：本台架证明 SRAM1 非缓存 DMA 区一致性；FORCEWT 仅独立寄存器检查，")
+        print("        不作为本台架通过条件（其效果需可缓存内存上的单独测试证明）。")
     print("")
     print("① 方向① CPU写 → DMA读         失配 %d / %d   预期 0        %s"
           % (a_mis, words, "OK" if a_mis == 0 else "FAIL"))
@@ -281,7 +311,8 @@ def main():
     print("")
 
     # ---- 判定（纯函数 judge，宿主测试直接覆盖）----
-    rc, lines = judge(a_mis, b_mis, c_mis, legacy, words)
+    rc, lines = judge(a_mis, b_mis, c_mis, legacy, words,
+                      case=case, init_rc=init_rc, xfer_rc=xfer_rc, poll_rc=poll_rc)
     for line in lines:
         print(line)
     return rc

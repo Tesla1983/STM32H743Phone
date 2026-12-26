@@ -2587,5 +2587,16 @@
 #     最小空闲堆 48,712 B、最大连续块 55,296 B；bt_file_check（经 ingress）B0-B6 全 PASS
 #     116,790 B/7,539 ms/15.1 KB/s，spp_rx=consume=116790 drop=0 hwm=1847；bt_real_check、
 #     bt_failover_check PASS；20 轮 stress 20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）；check_size_budget stm32/esp32 PASS。
-520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1  ymgui-h743.bin
-a6e310c73d8c9da643af037439d615ae4335bdfe49fd18cd3bee98da640a6656  ymgui-h743.elf
+# (历史 2026-12-26 R16) 520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1  ymgui-h743.bin
+# (历史 2026-12-26 R16) a6e310c73d8c9da643af037439d615ae4335bdfe49fd18cd3bee98da640a6656  ymgui-h743.elf
+
+#
+# 【2026-12-27 更新：DMA 台架重复运行防假通过（有意为之的功能改动，规则 a）】
+#   src/dma_bench.c/.h：run_dma_bench() 每轮重置三路 mismatch / 位图 / HAL 返回码，
+#     0xFFFFFFFF 作未完成哨兵；任一用例 DMA 传输失败即 g_dma_case=3 并返回，
+#     不再无条件置 2；dma_bench_init() 就绪快路径同步刷新 g_dma_init_rc=HAL_OK。
+#   tools/dma_check.py + dma_check_host_test.py：判定前置校验 case/rc/哨兵，
+#     宿主单测 8 项（含首轮成功+次轮传输失败不沿用旧值）；明确 FORCEWT 证明范围。
+#   零新增 DTCM .bss 变量（heap0 37,112 B 不变）；r16-freeze 标签保持原快照。
+849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d  ymgui-h743.bin
+38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02  ymgui-h743.elf

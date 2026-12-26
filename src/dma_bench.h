@@ -68,18 +68,18 @@
 /* ---- 诊断量（全部在 DTCM 的 .bss，SWD 读不受 D-Cache 影响）---- */
 
 extern volatile uint32_t g_dma_test;        /* 写 1 触发一轮完整测试；跑完自动清 0 */
-extern volatile uint32_t g_dma_case;        /* 结果码：0=未跑 1=DMA初始化失败 2=三个用例都跑完 */
+extern volatile uint32_t g_dma_case;        /* 结果码：0=未跑 1=初始化失败 2=三用例全部传输成功并算完 3=某用例传输失败 */
 
 extern volatile uint32_t g_dma_init_rc;     /* HAL_DMA_Init 返回值（HAL_OK=0） */
-extern volatile uint32_t g_dma_xfer_rc;     /* 最后一次 HAL_DMA_Start 返回值（HAL_OK=0） */
-extern volatile uint32_t g_dma_poll_rc;     /* 最后一次 HAL_DMA_PollForTransfer 返回值（HAL_OK=0） */
+extern volatile uint32_t g_dma_xfer_rc;     /* 最后一次 HAL_DMA_Start 返回值（HAL_OK=0；每轮重置） */
+extern volatile uint32_t g_dma_poll_rc;     /* 最后一次 HAL_DMA_PollForTransfer 返回值（HAL_OK=0；每轮重置） */
 
 extern volatile uint32_t g_dma_dcache_on;   /* 1 = D-Cache 已使能（SCB->CCR.DC） */
 extern volatile uint32_t g_dma_forcewt;     /* 1 = FORCEWT 已置位（SCB->CACR bit2） */
 
-extern volatile uint32_t g_dma_a_mismatch;  /* 用例 A：CPU 写 → DMA 读，预期 0 */
-extern volatile uint32_t g_dma_b_mismatch;  /* 用例 B：DMA 写 → CPU 读（不维护），当前预期 0（L3 前历史为 words） */
-extern volatile uint32_t g_dma_c_mismatch;  /* 用例 C：DMA 写 → CPU 读（invalidate），预期 0 */
+extern volatile uint32_t g_dma_a_mismatch;  /* 用例 A：0xFFFFFFFF=本轮未完成，否则预期 0 */
+extern volatile uint32_t g_dma_b_mismatch;  /* 用例 B：0xFFFFFFFF=本轮未完成，否则预期 0（L3 前历史为 words） */
+extern volatile uint32_t g_dma_c_mismatch;  /* 用例 C：0xFFFFFFFF=本轮未完成，否则预期 0 */
 
 /* "读到新值"的逐字位图（bit i = 第 i 个字读到了新值 ⇒ 该处没有陈旧副本）。
  * 解释用：32 B/line = 8 字，位图成"8 位一段"⇒ 那一条 cache line 未填充或被换出。 */
