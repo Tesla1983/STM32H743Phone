@@ -8,30 +8,30 @@
   ② 方向②：DMA 写 → CPU 读（不维护） **判据随 MPU 配置而变，见下**
   ③ 方向②：DMA 写 → CPU 读（invalidate）预期失配 0  （证明补救办法有效）
 
-★ 用例② 有两种"正确"，含义完全不同（2026-10-08 完成 L3 后新增）：
-    · **L3 之前**（SRAM1 由 region3 配成 CACHEABLE）：预期失配 = 字数（64）。
-      它证明"DMA 写后 CPU 读到陈旧值"这个风险**真实存在**。
-    · **L3 之后**（SRAM1 由 region0 配成 NOT_CACHEABLE）：预期失配 = **0**。
-      DMA 的写对 CPU 立即可见 ⇒ 代码里一行 clean/invalidate 都不需要写，
-      一致性由 **MPU 保证**而不是靠调用方记性 —— 这才是 L3 的目的。
-      若 L3 做完后 ② 仍是 64 ⇒ region 优先级没排对，或缓冲没落在 SRAM1，
-      要回去查 MPU 配置，不能当作通过。
-      ⚠ 优先级方向（2026-10-08 更正）：ARMv7-M 是**编号越大优先级越高**
+★ 用例② 的验收口径（2026-12-26 R16 交付基线）：
+    · **默认模式**严格要求 `g_dma_b_mismatch == 0`（SRAM1 由 region0 配成
+      NOT_CACHEABLE，DMA 写对 CPU 立即可见 ⇒ 一致性由 MPU 保证）。
+      任何非零失配都视为 L3 非缓存配置回归，返回非零退出码，**绝不放行**。
+    · **历史对照模式**（`--legacy-cache`）仅用于复现 L3 之前（SRAM1 由
+      region3 配成 CACHEABLE）"DMA 写后 CPU 读到陈旧值"的风险；该模式
+      退出码恒为 2，只作诊断，不作交付验收。
+    · ⚠ 优先级方向（2026-10-08 更正）：ARMv7-M 是**编号越大优先级越高**
       （DDI0403 "highest region number takes priority"），不是"编号小优先"。
       SRAM1 用 region0 也生效，是因为它不与其它 region 重叠；
       真要"压住"某个大 region，编号必须比它大（L2-4 的 AXI 8 KB 用的就是 region7）。
 
 用法
 ----
-    python tools/dma_check.py
+    python tools/dma_check.py              # 默认 R16 验收：② 必须 0
+    python tools/dma_check.py --legacy-cache  # 历史对照（仅诊断，退出码 2）
 
 判定与退出码
 ------------
-    0  三个用例符合当前 MPU 配置下的预期（会明确打印是哪一种）
-    2  ② 既不是 0 也不是全部失配（半对半 ⇒ 需要复查，见输出的提示）
+    0  三个用例符合当前 MPU 配置（默认模式：①=0、②=0、③=0）
+    2  ② 失配非零（默认模式 = L3 非缓存配置回归；历史模式 = 历史对照结果）
     3  ③ 失败（补救无效 —— 严重，架构结论要改写）
     4  ① 失败（方向① 出乎意料，说明对 FORCEWT 的假设有误）
-    1  前置条件不满足（内核没在跑 / D-Cache 没开 / DMA 初始化失败 / 符号重名）
+    1  前置条件不满足（内核没在跑 / D-Cache 没开 / DMA 初始化失败 / 符号重名 / 参数错误）
 """
 import sys
 import time
@@ -41,7 +41,7 @@ import bench
 
 # 台架参数，必须与 src/dma_bench.c 的 DMA_BENCH_WORDS 一致
 WORDS = 64
-EXPECT_B = WORDS          # 方向② 预期"每一个字都读到陈旧值"
+EXPECT_B = 0              # R16 默认验收：SRAM1 非缓存，方向② 必须 0 失配
 
 # 诊断量符号名（全部在 DTCM；若重名则 rd() 会取错地址，故下面显式校验）
 VARS = [
@@ -101,6 +101,13 @@ def rd_ppb(addr):
 
 
 def main():
+    args = sys.argv[1:]
+    if any(a not in ("--legacy-cache",) for a in args):
+        print("[FAIL] 未知参数：%s（仅支持 --legacy-cache 历史对照模式）" % args)
+        return 1
+    legacy = "--legacy-cache" in args
+    exp_b = WORDS if legacy else EXPECT_B
+
     if not check_symbols():
         return 1
 
@@ -168,7 +175,9 @@ def main():
     print("① 方向① CPU写 → DMA读         失配 %d / %d   预期 0        %s"
           % (a_mis, words, "OK" if a_mis == 0 else "FAIL"))
     print("② 方向② DMA写 → CPU读(不维护) 失配 %d / %d   预期 %d      %s"
-          % (b_mis, words, EXPECT_B, "OK(已复现风险)" if b_mis == EXPECT_B else "见下方判定"))
+          % (b_mis, words, exp_b,
+             ("OK(已复现历史风险)" if legacy else "OK(非缓存生效)") if b_mis == exp_b
+             else ("见下方判定" if not legacy else "无历史风险可复现")))
     print("③ 方向② DMA写 → CPU读(invalid) 失配 %d / %d   预期 0        %s"
           % (c_mis, words, "OK" if c_mis == 0 else "FAIL"))
     print("")
@@ -208,18 +217,33 @@ def main():
     print("")
 
     if b_mis == 0:
+        if legacy:
+            print("[FAIL] 历史对照模式：② 失配 0 —— SRAM1 已是非缓存区，无陈旧风险可复现。")
+            return 2
         print("[PASS] ★ L3 已生效 ★ 方向② 失配 0 —— DMA 缓冲所在的 SRAM1 已经是**非缓存**区：")
         print("   · DMA 写完，CPU 不需任何 invalidate 就能读到新值；")
         print("   · 一致性由 **MPU 保证**（region0：SRAM1 非缓存），不是靠调用方记得做；")
-        print("   · 这是接 SDMMC **IDMA 高速模式**（L2-4）的前置条件，现在可以做了。")
+        print("   · 这是接 SDMMC **IDMA 高速模式**（L2-4）的前置条件。")
         print("")
-        print("   若你预期看到的是「失配 64」（即想复现缓存不一致）：")
-        print("   说明 MPU 已按 L3 重排过，属于**正常且是目标状态**，不是台架失效。")
+        print("   若想复现 L3 前「失配 64」的缓存不一致风险，请显式加 --legacy-cache（仅诊断）。")
         return 0
 
-    print("[PASS] 结论成立，三条同时为真：")
+    # ② 非零：默认模式一律判失败；历史对照模式只输出诊断信息且退出码 2
+    if not legacy:
+        print("[FAIL] ★ L3 非缓存配置回归 ★ 方向② 失配 %d/%d —— 默认 R16 验收要求 0："
+              % (b_mis, words))
+        print("       DMA 写后 CPU 读到陈旧值 ⇒ SRAM1 不再是可靠的非缓存 DMA 区，")
+        print("       静默数据损坏风险真实存在（甚至部分字失配也不可接受）。")
+        print("       排查：① mpu.c Region 0 是否为 Normal 非缓存（TEX=001,C=0/B=0）；")
+        print("             ② ARMv7-M 重叠规则为编号越大优先级越高，是否有更高编号 region 覆盖 SRAM1；")
+        print("             ③ MPU 是否在 Cache 使能前配置（src/main.c）；")
+        print("             ④ .bss_dma 是否落在 SRAM1 且 32 B 对齐。")
+        print("       若确实需要复现 L3 前可缓存风险，请显式加 --legacy-cache（退出码 2，不作验收）。")
+        return 2
+
+    print("[HIST] 历史对照模式（--legacy-cache）：结论成立，三条同时为真（退出码 2，不作交付验收）：")
     print("   · FORCEWT=1 ⇒ CPU 写必达内存，DMA 读方向**不需要**任何 cache 维护；")
-    if b_mis == EXPECT_B:
+    if b_mis == WORDS:
         print("   · DMA 写后 CPU 读到陈旧值（%d/%d 个字全部陈旧）⇒ 风险**真实存在**；" % (b_mis, words))
     else:
         print("   · DMA 写后 CPU 读到陈旧值（%d/%d 个字）⇒ 风险**真实存在**；" % (b_mis, words))
@@ -234,8 +258,7 @@ def main():
     print("   当前 Region 0 能把 SRAM1 配成非缓存，是因为它不与更高编号 region 重叠。")
     print("   若需压住覆盖更大范围的原 region，必须使用**更大编号**的新 region")
     print("   （如 AXI 尾 8 KB 用 region7 压住覆盖整块 AXI 的 region2，见 mpu.c）。")
-    print("   做完后重跑本脚本，② 应由 %d 变成 0。" % EXPECT_B)
-    return 0
+    return 2
 
 
 if __name__ == "__main__":

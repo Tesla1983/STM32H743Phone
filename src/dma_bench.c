@@ -252,7 +252,8 @@ void run_dma_bench(void)
         g_dma_a_mismatch = count_mismatch(DMA_PAT_A, &g_dma_a_fresh_lo, &g_dma_a_fresh_hi);
     }
 
-    /* ---- 用例 B：方向② DMA 写 → CPU 读，**不做任何 cache 维护**（预期失配 = words）----
+    /* ---- 用例 B：方向② DMA 写 → CPU 读，**不做任何 cache 维护**
+     * （L3 后 SRAM1 非缓存 ⇒ 预期失配 0；L3 前可缓存历史预期 = words）----
      * 顺序刻意设计成：先把 dst 读进 cache（prime），再让 DMA 改写内存，
      * 然后 CPU 复读 —— 此时 CPU 命中自己那份**旧副本**，读到的是 A 图案而非 B 图案。
      * 这就是"总线主设备写内存、CPU 读陈旧值"的静默数据损坏模型。 */
