@@ -22,7 +22,9 @@
 > - SDMMC1 IDMA 缓冲区固定放 AXI SRAM 尾部 8 KB（`.bss_sd_dma`），对应 MPU Region 7 **非缓存**；
 > - 普通 DMA 缓冲区按 DMA 控制器可达性在 SRAM1 / SRAM2 / SRAM3 间选择（DMA1/DMA2 不可访问 DTCM）；
 > - 当前 MPU：**SRAM1 = Region 0 非缓存**；**SRAM2 = Region 3 可缓存**；**SRAM3 = Region 4 可缓存**。
->   可缓存区用作 DMA 缓冲必须做缓存一致性维护（写直达 FORCEWT=1 或 Clean/Invalidate），不能仅凭区域名称判断。
+>   可缓存区用作 DMA 缓冲必须做缓存一致性维护，且需区分方向：**CPU 写 → DMA 读**由 `SCB->CACR` 的
+>   FORCEWT=1（写直达）保证；**DMA 写 → CPU 读**不能依赖 FORCEWT，必须 Invalidate 对应 cache line
+>   （或把缓冲放 Region 0/7 非缓存区）。不能仅凭区域名称判断。
 
 ## 1. STM32H743VIT6（当前基线：2026-12-26，固件 bin `520faa13…` / 1,736,832 B）
 

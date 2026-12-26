@@ -13,6 +13,11 @@
  *
  * 本脚本至少显式声明 DTCM 与 AXI SRAM 两段（计划书 §3.4）。
  * 0x9000_0000 是 QSPI 映射区（只读），不进 RAM 段。
+ *
+ * ⚠ 容量口径：各段注释中的 KB 数字多为 2026-10 初版设计值（历史），
+ *   随功能演进已变化。当前各 NOLOAD 段实际占用一律以 `docs/SIZE_BUDGET.md`
+ *   和 `arm-none-eabi-size -A build/ymgui-h743.elf` 为准；本文件注释修订
+ *   不改变任何段分配、地址或长度。
  * =========================================================================== */
 
 ENTRY(Reset_Handler)
@@ -120,7 +125,8 @@ SECTIONS
    * 放在 **D2 域 SRAM1（0x3000_0000）**，理由三条（见 src/dma_bench.c 顶部）：
    *   1. **DMA1/DMA2 无法访问 DTCM**（TCM 是 CPU 专有，不在总线矩阵从设备侧），
    *      所以 DMA 缓冲区绝不能沿用 .bss 所在的 DTCM；SRAM1 与 DMA1/DMA2 同属 D2 域；
-   *   2. 不与 heap1（AXI SRAM，峰值 97%）抢空间 —— SRAM1 现在是**完全空闲**的 128 KB；
+   *   2. 不与 heap1（AXI SRAM，峰值 97%）抢空间 —— 2026-10-04 时 SRAM1 是**完全空闲**的
+   *      128 KB（历史状态；当前占用见 `docs/SIZE_BUDGET.md` / ELF 链接报告）；
    *   3. 当前 MPU **region0** 把 SRAM1（0x3000_0000 起 128 KB）配成
    *      **Normal 非缓存**（TEX=001, C=0/B=0，见 mpu.c），一致性由 MPU 保证；
    *      早期（2026-10-04 台架）region3 曾把 0x3000_0000 起 512 KB 配为
@@ -162,11 +168,11 @@ SECTIONS
 
   /* ---- QSPI 灌库暂存区（2026-10-07，方案 B 配套）----
    * 词组词典 1.27 MB 装不进内部 flash，只能由 host 经 SWD **分块**送进来
-   * （见 src/qspi_provision.h 的长注释）。暂存区 16 KB。
+   * （见 src/qspi_provision.h 的长注释）。历史设计暂存区 16 KB（当前 `.bss_prov` 实测 0 B）。
    *
    * 为什么也放 SRAM1：
    *   1. 与 .bss_dma 同区、且不抢 heap1（AXI）；SRAM1 有 128 KB，
-   *      .bss_dma 只用了 512 B，这里再占 16 KB 无压力；
+   *      按历史设计预留 16 KB（历史数字，当前各段大小见 SIZE_BUDGET / ELF）；
    *   2. QSPI 的 indirect 收发是 **CPU 轮询 DR**（见 qspi_port.c，无 DMA），
    *      所以源缓冲只要在 CPU 能直访的地址上就行，不存在 DMA 可达性问题；
    *   3. 当前 MPU **region0** 把 SRAM1 配成非缓存（L3 重排后；早期 region3 为
@@ -174,7 +180,7 @@ SECTIONS
    *      QSPI 为 CPU 轮询 DR 无 DMA 可达性要求，放非缓存区无需缓存维护。
    *
    * ⚠ 两条位置陷阱同 .bss_dma：必须在 `.bss` 输出段**之前**（否则被 `*(.bss*)`
-   *   通配静静吃掉），且 NOLOAD（16 KB 不占 bin 体积）。
+   *   通配静静吃掉），且 NOLOAD（历史设计 16 KB，不占 bin 体积；当前实际大小见 SIZE_BUDGET / ELF）。
    *   **不需要**在 board_startup.c 清零：每块都由 host 完整填满后才触发搬运。 */
   .bss_prov (NOLOAD) :
   {
@@ -189,7 +195,8 @@ SECTIONS
   /* ---- TF 卡数据缓冲（2026-10-08，路线图 L2）----
    * 只放 **原内容备份 s_bak**（4 KB），留在 D2 域 SRAM1，与 .bss_dma / .bss_prov 同区。
    * 备份这一步走**轮询**读写（不走 IDMA），所以放 SRAM1 没问题；
-   * SRAM1 共 128 KB，已用 .bss_dma 512 B + .bss_prov 16 KB，余量充足。
+   * SRAM1 共 128 KB；上述为 2026-10-08 历史占用数字，当前各段大小统一见
+   * `docs/SIZE_BUDGET.md` 与 `arm-none-eabi-size -A build/ymgui-h743.elf`。
    *
    * ⚠ 写图案 / 读回两块缓冲**不在这里** —— 它们要交给 SDMMC1 的 IDMA，
    *   而 IDMA **访问不到 D2 域的 SRAM1/2/3**（只能访问 D1 域 AXI SRAM），
@@ -207,7 +214,8 @@ SECTIONS
   } > SRAM1
 
   /* ---- 图库导入缓冲（2026-10-08）----
-   * src/img_store.c 把 TF 卡上的 BMP 转 RGB565 灌进 W25Q128 时的两块缓冲：
+   * src/img_store.c 把 TF 卡上的 BMP 转 RGB565 灌进 W25Q128 时的缓冲
+   * （下列为历史设计约 6 KB；当前 `.bss_img` 实测 27,488 B，见 SIZE_BUDGET / ELF）：
    *   s_blk  4 KB  = 一个 W25Q128 扇区（qspi_write 的粒度，攒满再写）
    *   s_line 2 KB  = 一行源像素（24bpp ⇒ 支持宽 ≤ 682，屏才 320）
    * 放 SRAM1（D2 域，已被 MPU region0 配成非缓存）。
@@ -261,9 +269,10 @@ SECTIONS
   } > AXI
 
   /* ---- 第二块 band buffer（2026-10-04，第 7a 项：flush 与渲染重叠）----
-   * 放 **D2 域 SRAM3（0x3004_0000，32 KB）**，此前完全空闲。理由：
+   * 放 **D2 域 SRAM3（0x3004_0000，32 KB）**，当年（2026-10-04）完全空闲（历史状态；
+   * 当前占用 20,480 B / 62.50%，见 SIZE_BUDGET）。理由：
    *   1. 与 DMA1 同属 D2 域，DMA 读它不必跨域；且**不占 heap1（AXI）** ——
-   *      heap1 刚回收 30 KB，不该再被 20 KB 吃回去；
+   *      heap1 刚回收 30 KB，不该再被 20 KB 吃回去（2026-10-04 历史背景）；
    *   2. 当前 MPU **region4** 把 SRAM3（0x3004_0000，32 KB）配成**可缓存**
    *      （SRAM1 已由 region0 单独配成非缓存，两者属性不同）；早期 region3 曾
    *      覆盖 SRAM1~SRAM3 512 KB 为 cacheable，`tools/dma_check.py` 在该配置下
@@ -288,8 +297,8 @@ SECTIONS
    * 两块内容，都放 **D2 域 SRAM1（已被 MPU region0 配成非缓存）**：
    *   src/audio_out.c  s_dma_buf  2 × 8 KB = 16 KB  I2S2 的 DMA 循环双缓冲
    *   src/wav_play.c   s_mono             4 KB  单声道展开成交错流的暂存
-   * 合计 20 KB。SRAM1 共 128 KB，此前已用 .bss_dma 512 B + .bss_prov 16 KB
-   * + .bss_sd 4 KB + .bss_img 6 KB ⇒ 余量充足。
+   * 以上合计 20 KB 为 2026-10-12 历史设计值；当前 `.bss_audio` 实测 69,632 B、
+   * SRAM1 总占用 101,728 B（77.61%），一律以 `docs/SIZE_BUDGET.md` 和 ELF 链接报告为准。
    *
    * 【为什么必须放 SRAM1 而不是 .bss（DTCM）】
    *   **DMA1/DMA2 访问不到 DTCM**（TCM 挂在 CPU 专有端口上，不在总线矩阵从设备侧），
@@ -298,7 +307,8 @@ SECTIONS
    *   音频走 DMA1 ⇒ 放 D2 域的 SRAM1。
    *
    * ⚠ 位置陷阱同前：必须在 `.bss` 输出段**之前**（否则被 `*(.bss*)` 通配
-   *   静静吃掉），且 NOLOAD（20 KB 不占 bin 体积），由 board_startup.c 清零。 */
+   *   静静吃掉），且 NOLOAD（历史设计 20 KB，不占 bin 体积；当前实际大小见
+   *   SIZE_BUDGET / ELF），由 board_startup.c 清零。 */
   .bss_audio (NOLOAD) :
   {
     . = ALIGN(32);
