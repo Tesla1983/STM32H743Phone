@@ -8,7 +8,7 @@
 > R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
 > R14 归属地重试 + HTTPS 主源 ✅；R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环；
 > **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）**。
-> 所有数字为上板实测（可复跑命令在文末）。
+> 运行状态及动态资源数据来自板上实测，固件尺寸与哈希来自构建记录（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
 
@@ -217,7 +217,7 @@
 **内存硬约束（冻结，不抬阈值）**
 
 - STM32 DTCM heap0 37,112 B / 最低门槛 36,864 B（仅余 248 B）；ESP32 IRAM 92.99%（余 9,189 B，距 94% 黄线 1,324 B）、DRAM 87.84%（余 15,149 B，距 90% 黄线 2,691 B）。阈值继续由 `ci/size_budget.json` + `ci/check_size_budget.py` 强制，冻结期间不得上调；新状态量一律放 `.bss_sram2` 或非 DTCM 段。
-- ESP32 运行时低水位口径（采样时刻：2026-12-26 R16 全程 BT 回归期间，由 `uplink` 任务每 30 s 打点）：`堆=` 为 `esp_get_free_heap_size()` 瞬时值；`最小堆=` 为 `heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT)` 自启动以来最低值（45,912 B）；`最大连续=` 为 `heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT)` 瞬时最大连续块（49,152 B）。任务栈 8,448 B 从运行时堆分配，不计入静态 DRAM 表；栈余量 `uxTaskGetStackHighWaterMark=None` 实测 4,284 B。
+- ESP32 运行时低水位口径（采样时刻：2026-12-26 R16 全程 BT 回归期间，由 `uplink` 任务每 30 s 打点）：`堆=` 为 `esp_get_free_heap_size()` 瞬时值；`最小堆=` 为 `heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT)` 自启动以来最低值（45,912 B）；`最大连续=` 为 `heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT)` 瞬时最大连续块（49,152 B）。任务栈 8,448 B 从运行时堆分配，不计入静态 DRAM 表；uplink 任务栈余量：4,284 B / 8,448 B（`uxTaskGetStackHighWaterMark(NULL)` 实测，参数 `NULL` 表示当前任务）。
 
 **正常使用路径复核（R16 板上，全 PASS）**
 
