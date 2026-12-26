@@ -156,7 +156,7 @@ jobs:
             echo "- \`--selftest\`：phone_shell 界面断言全部通过（rc=0 且输出 OK）"
             echo "- UI 脚本：home/pages/interact 三套共 13 张 320×480 raw565，两次运行逐字节一致"
             echo "- 翻译键：\`tools/check_lang_keys.py\` 无缺键（未引用条目仅提示）"
-            echo "- DMA 判定单测：\`tools/dma_check_host_test.py\` 6/6 PASS（无需板子）"
+            echo "- DMA 判定单测：\`tools/dma_check_host_test.py\` 10/10 PASS（含 CCR/CACR 读取失败口径，无需板子）"
             echo "- 脚本：\`host_check/ci_check_host.sh\`（不依赖板子）"
           } >> "$GITHUB_STEP_SUMMARY"
 

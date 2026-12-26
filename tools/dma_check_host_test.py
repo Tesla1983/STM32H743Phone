@@ -61,6 +61,26 @@ class TestDmaVerdict(unittest.TestCase):
             self.assertTrue(any("[HIST]" in l for l in lines))
             self.assertFalse(any("[PASS]" in l for l in lines))
 
+    def test_dcache_gate_requires_independent_read(self):
+        """审计 P2：SCB->CCR 独立读取失败（None）必须判失败，不得退化为只信固件自报。"""
+        self.assertEqual(D.dcache_gate(1, 1)[0], 0)
+        rc, lines = D.dcache_gate(1, None)
+        self.assertEqual(rc, 1, "CCR 读取失败不得通过")
+        self.assertTrue(any("[FAIL]" in l and "未完成" in l for l in lines))
+        self.assertEqual(D.dcache_gate(1, 0)[0], 1)
+        self.assertEqual(D.dcache_gate(0, 1)[0], 1)
+        self.assertEqual(D.dcache_gate(0, None)[0], 1)
+
+    def test_forcewt_read_failure_reported(self):
+        """审计 P2：SCB->CACR 读取失败仅 WARN（非通过条件），但须声明交叉检查未完成。"""
+        self.assertEqual(D.forcewt_note(1), D.forcewt_note(1))
+        warn_none = "\n".join(D.forcewt_note(None))
+        self.assertIn("[WARN]", warn_none)
+        self.assertIn("交叉检查未完成", warn_none)
+        self.assertIn("[WARN]", "\n".join(D.forcewt_note(0)))
+        ok_lines = "\n".join(D.forcewt_note(1))
+        self.assertNotIn("[WARN]", ok_lines)
+
     def test_parse_args(self):
         self.assertIs(D.parse_args([]), False)
         self.assertIs(D.parse_args(["--legacy-cache"]), True)

@@ -184,18 +184,67 @@ def rd1(n):
     return bench.rd(n, 1)[0]
 
 
-def rd_ppb(addr):
+def rd_ppb(addr, timeout_s=12.0):
     """直接读内核私有外设总线（PPB）上的一个 32 位寄存器。
-    probe-rs 能读 PPB（本工程此前读 DHCSR=0xE000EDF0 成功过）。
+
     这是**独立于固件自报**的地面真值：固件里的 g_dma_dcache_on 万一忘了填，
-    这里读到的仍是硬件真实状态。"""
+    这里读到的仍是硬件真实状态。
+    2026-12-27 审计 P2：增加子进程超时与返回码检查，探针异常/卡住时返回 None，
+    不无限等待；调用方必须区分 None（独立读取失败）与读到 0。"""
     import re
     import subprocess
-    r = subprocess.run("probe-rs read %s --chip %s b32 0x%08X 1" % (bench.PROBE, bench.CHIP, addr),
-                       shell=True, capture_output=True, text=True,
-                       encoding="utf-8", errors="ignore")
+    try:
+        r = subprocess.run("probe-rs read %s --chip %s b32 0x%08X 1"
+                           % (bench.PROBE, bench.CHIP, addr),
+                           shell=True, capture_output=True, text=True,
+                           encoding="utf-8", errors="ignore",
+                           timeout=timeout_s)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0:
+        return None
     m = re.findall(r"\b[0-9a-fA-F]{8}\b", r.stdout)
     return int(m[0], 16) if m else None
+
+
+def dcache_gate(dcache, hw_dc):
+    """D-Cache 前置判定（纯函数）：固件自报与独立读 SCB->CCR 必须同时为 1。
+
+    hw_dc is None = 独立读取失败 ⇒ 交叉检查未完成，一律判失败（rc=1），
+    不得退化为只信固件自报。"""
+    if dcache != 1:
+        return 1, [
+            "[FAIL] D-Cache 没开（固件自报=0）—— 本台架考察的正是 cache 一致性，前提不成立。",
+            "       检查 main() 里 sys_cache_enable() 是否还在 MPU 之后被调用。",
+        ]
+    if hw_dc is None:
+        return 1, [
+            "[FAIL] 无法独立读取 SCB->CCR：D-Cache 硬件交叉检查未完成（结果不确定）。",
+            "       独立硬件证据缺失时不得以固件自报替代验收通过；先查探针/SWD 通路后重跑。",
+        ]
+    if hw_dc != 1:
+        return 1, [
+            "[FAIL] SCB->CCR.DC=0（与固件自报不一致）—— D-Cache 实际未开，前提不成立。",
+        ]
+    return 0, []
+
+
+def forcewt_note(hw_forcewt):
+    """FORCEWT 独立检查说明行（纯函数，非通过条件）：None = 未完成交叉检查。"""
+    if hw_forcewt is None:
+        return [
+            "  [WARN] 无法读取 SCB->CACR：FORCEWT 寄存器独立交叉检查未完成；",
+            "         本台架不以 FORCEWT 为通过条件，但不得宣称已完成该项独立检查。",
+        ]
+    if hw_forcewt != 1:
+        return [
+            "  [WARN] FORCEWT=0：本台架缓冲区在 SRAM1 非缓存区，故不作为通过条件；",
+            "         但系统设定若要求 FORCEWT=1，需独立检查 SCB->CACR 与写直达路径。",
+        ]
+    return [
+        "  说明：本台架证明 SRAM1 非缓存 DMA 区一致性；FORCEWT 仅独立寄存器检查，",
+        "        不作为本台架通过条件（其效果需可缓存内存上的单独测试证明）。",
+    ]
 
 
 def main():
@@ -272,13 +321,12 @@ def main():
           % ("%08X" % ccr if ccr is not None else "读取失败",
              "%08X" % cacr if cacr is not None else "读取失败"))
     if hw_dc is not None:
-        print("  寄存器读出：D-Cache=%d  FORCEWT=%d" % (hw_dc, hw_forcewt))
-    if hw_forcewt is not None and hw_forcewt != 1:
-        print("  [WARN] FORCEWT=0：本台架缓冲区在 SRAM1 非缓存区，故不作为通过条件；")
-        print("         但系统设定若要求 FORCEWT=1，需独立检查 SCB->CACR 与写直达路径。")
-    else:
-        print("  说明：本台架证明 SRAM1 非缓存 DMA 区一致性；FORCEWT 仅独立寄存器检查，")
-        print("        不作为本台架通过条件（其效果需可缓存内存上的单独测试证明）。")
+        print("  寄存器读出：D-Cache=%d  FORCEWT=%s"
+              % (hw_dc, ("%d" % hw_forcewt) if hw_forcewt is not None else "读取失败"))
+    elif hw_forcewt is not None:
+        print("  寄存器读出：D-Cache=读取失败  FORCEWT=%d" % hw_forcewt)
+    for line in forcewt_note(hw_forcewt):
+        print(line)
     print("")
     print("① 方向① CPU写 → DMA读         失配 %d / %d   预期 0        %s"
           % (a_mis, words, "OK" if a_mis == 0 else "FAIL"))
@@ -294,12 +342,13 @@ def main():
     print("  ② %s" % bitmask_desc(rd1("g_dma_b_fresh_lo"), rd1("g_dma_b_fresh_hi"), words))
     print("  ③ %s" % bitmask_desc(rd1("g_dma_c_fresh_lo"), rd1("g_dma_c_fresh_hi"), words))
 
-    # ---- 前置 2：D-Cache 必须真的开着（否则台架测不出东西）----
-    if dcache != 1 or (hw_dc is not None and hw_dc != 1):
+    # ---- 前置 2：D-Cache 必须真的开着，且独立 CCR 读取必须成功 ----
+    gate_rc, gate_lines = dcache_gate(dcache, hw_dc)
+    if gate_rc != 0:
         print("")
-        print("[FAIL] D-Cache 没开 —— 本台架考察的正是 cache 一致性，前提不成立。")
-        print("       检查 main() 里 sys_cache_enable() 是否还在 MPU 之后被调用。")
-        return 1
+        for line in gate_lines:
+            print(line)
+        return gate_rc
 
     # 缓冲区必须在 D2 SRAM1（0x3000_0000 ~ 0x3002_0000），否则说明链接脚本没生效
     in_sram1 = 0x30000000 <= src < 0x30020000 and 0x30000000 <= dst < 0x30020000

@@ -246,8 +246,12 @@ CI 不执行板级 `tools/dma_check.py`，以下为板上实测（默认模式�
 | 未知参数 | 1 | FAIL（正确拒绝） |
 
 宿主侧轻量判定单元测试 `tools/dma_check_host_test.py`（`judge()`/`parse_args()` 纯函数，无需开发板，
-已接入 CI `host-check` job）：8 项覆盖 0/1/17/64 失配、①/③ 失败、历史模式永不 PASS、参数解析，
-以及「首轮成功、次轮 DMA 传输失败（case=3/rc 非零/0xFFFFFFFF 哨兵）绝不沿用旧值」。
+已接入 CI `host-check` job）：**10 项**覆盖 0/1/17/64 失配、①/③ 失败、历史模式永不 PASS、参数解析，
+「首轮成功、次轮 DMA 传输失败（case=3/rc 非零/0xFFFFFFFF 哨兵）绝不沿用旧值」，以及
+「SCB->CCR 独立读取失败一律判 rc=1」「SCB->CACR 读取失败仅 WARN 且声明未完成交叉检查」。
+**2026-12-27 P2 闭环**：`rd_ppb()` 增 `timeout=12 s` + 返回码检查（探针瞬态失败返回 None 不再崩溃/卡死）；
+`dcache_gate()` 在 `hw_dc is None` 时返回 1（不得退化为只信固件自报），`forcewt_note()` 在 CACR 读取失败时
+打印 `[WARN] …交叉检查未完成` 而非崩溃（原 `寄存器读出` 的 `%d` 格式化在 CACR 为 None 时会 TypeError，已修）。
 **2026-12-27 P1 闭环**：`run_dma_bench()` 每轮重置三路 mismatch / 位图 / HAL 返回码，
 任一用例 DMA 传输失败即 `g_dma_case=3` 并返回；`judge()` 前置校验 case/rc/哨兵，
 `dma_bench_init()` 就绪快路径同步刷新 `g_dma_init_rc=HAL_OK`（上板连续 3 轮实测抓出并修正）。
@@ -255,7 +259,9 @@ CI 不执行板级 `tools/dma_check.py`，以下为板上实测（默认模式�
 模拟第二轮 case=3/xfer_rc=1、哨兵 → rc=1，b_mis=64/17 → rc=2。
 **P2 FORCEWT 口径**：本台架缓冲区在 SRAM1（Region 0 非缓存），方向① 失配 0 证明的是
 SRAM1 非缓存 DMA 区一致性，不能单独证明 FORCEWT 生效；FORCEWT 仅独立读 SCB->CACR 检查，
-不作为台架通过条件（其效果需可缓存内存上的单独测试证明）。
+不作为台架通过条件（其效果需可缓存内存上的单独测试证明）。实测：真实板 CCR=0x00070200、
+CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR 读取失败 → rc=0 且
+[WARN] 无法读取 SCB->CACR，不崩溃。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 
