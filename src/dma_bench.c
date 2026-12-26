@@ -54,7 +54,7 @@ volatile uint32_t g_dma_dcache_on  = 0;             /* 1 = D-Cache 使能（SCB-
 volatile uint32_t g_dma_forcewt    = 0;             /* 1 = FORCEWT（SCB->CACR bit2）*/
 
 volatile uint32_t g_dma_a_mismatch = 0xFFFFFFFFu;   /* A 预期 0（CPU 写 → DMA 读）*/
-volatile uint32_t g_dma_b_mismatch = 0xFFFFFFFFu;   /* B 预期 = words（DMA 写 → CPU 读，不维护）*/
+volatile uint32_t g_dma_b_mismatch = 0xFFFFFFFFu;   /* B 预期 0（L3 后 SRAM1 非缓存；L3 前历史为 words）*/
 volatile uint32_t g_dma_c_mismatch = 0xFFFFFFFFu;   /* C 预期 0（DMA 写 → CPU 读，invalidate）*/
 
 /* "读到新值"的逐字位图（bit i = 第 i 个字读到的是**新值**，即该处没有陈旧副本）。

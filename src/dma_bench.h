@@ -31,21 +31,27 @@
  *      本台架的缓冲区显式放在 **D2 域 SRAM1（0x3000_0000）**：
  *         · 与 DMA1/DMA2 同域（都在 D2），无跨域延迟；
  *         · 不与 heap1（AXI SRAM，峰值 97%）抢空间；
- *         · MPU region3 把它配成 **CACHEABLE** —— 正是我们要暴露的场景。
+ *         · 【L3 前历史配置】MPU region3 曾把 SRAM1~SRAM3 配成 CACHEABLE，
+ *           正是本台架当初要暴露的场景；L3 重排后 SRAM1 已由 **region0 配成
+ *           非缓存**（SRAM2=region3 / SRAM3=region4 可缓存，AXI 尾 8 KB=region7
+ *           非缓存，见 `third_party/BSP/MPU/mpu.c`），台架判据以
+ *           `tools/dma_check.py` 的 L3 前后分支为准。
  *   2. **缓冲区必须 32 字节对齐**（Cortex-M7 cache line = 32 B），
  *      否则 SCB_InvalidateDCache_by_Addr 会误伤相邻数据的脏行。
  *   3. **MEM2MEM 不能用循环模式**（HAL 头文件明确注明），用 DMA_NORMAL。
  *
  * 【三个用例与预期】（`words = 64`，即 256 B = 8 条 cache line）
  *   A  方向① CPU写→DMA读      ：预期 mismatch = 0     （FORCEWT 保证写直达）
- *   B  方向② DMA写→CPU读(不维护)：预期 mismatch = 64    （全部读到陈旧值）
+ *   B  方向② DMA写→CPU读(不维护)：L3 前历史预期 64；**当前 L3 后预期 0**
+ *                                 （SRAM1 已由 region0 配成非缓存）
  *   C  方向② + invalidate      ：预期 mismatch = 0     （证明补救办法有效）
  *
- * B 与 C 成对出现，互为对照：
- *   · 只有 B 失败，才能证明"必须做 cache 维护"不是空话；
- *   · 只有 C 通过，才能证明"invalidate 确实能补救"（而不是恰好两次都对）。
+ * B 与 C 成对出现，互为对照（L3 前用于暴露可缓存区风险；L3 后 B/C 均 0，
+ * 证明一致性已由 MPU 非缓存区保证，见 `tools/dma_check.py`）：
+ *   · L3 前只有 B 失败，才能证明"必须做 cache 维护"不是空话；
+ *   · L3 前只有 C 通过，才能证明"invalidate 确实能补救"（而不是恰好两次都对）。
  *
- * 【为什么 B 必然失败（而不是"看运气"）】
+ * 【为什么 L3 前 B 必然失败（而不是"看运气"；当前 L3 后已不适用）】
  *   · 16 KB D-Cache / 4 路组相联，本台架只占 8 条 line，分散在 8 个不同组，
  *     每组只用 1 路 —— 在 prime 读与复读之间没有任何东西能把它们挤出去；
  *   · prime 读用 volatile 指针，保证真的发 load 指令（不会被优化掉）；
@@ -72,7 +78,7 @@ extern volatile uint32_t g_dma_dcache_on;   /* 1 = D-Cache 已使能（SCB->CCR.
 extern volatile uint32_t g_dma_forcewt;     /* 1 = FORCEWT 已置位（SCB->CACR bit2） */
 
 extern volatile uint32_t g_dma_a_mismatch;  /* 用例 A：CPU 写 → DMA 读，预期 0 */
-extern volatile uint32_t g_dma_b_mismatch;  /* 用例 B：DMA 写 → CPU 读（不维护），预期 = words */
+extern volatile uint32_t g_dma_b_mismatch;  /* 用例 B：DMA 写 → CPU 读（不维护），当前预期 0（L3 前历史为 words） */
 extern volatile uint32_t g_dma_c_mismatch;  /* 用例 C：DMA 写 → CPU 读（invalidate），预期 0 */
 
 /* "读到新值"的逐字位图（bit i = 第 i 个字读到了新值 ⇒ 该处没有陈旧副本）。

@@ -230,8 +230,10 @@ def main():
     print("   · invalidate 能完整补救（失配 0）⇒ 但代价是「调用方必须记得做」。")
     print("")
     print("⇒ 当前仍是**非缓存 DMA 区未生效**的状态（SRAM1 可缓存 ⇒ 风险真实存在）。")
-    print("   L3 的做法：MPU 用 **region0**（编号最小=优先级最高）把 SRAM1 配成非缓存 ——")
-    print("   注意不能拿编号大的 region 去覆盖，压不住原来覆盖 SRAM1~3 的那条。")
+    print("   ARMv7-M MPU 重叠规则：**编号越大优先级越高**（DDI0403 highest region number takes priority）；")
+    print("   当前 Region 0 能把 SRAM1 配成非缓存，是因为它不与更高编号 region 重叠。")
+    print("   若需压住覆盖更大范围的原 region，必须使用**更大编号**的新 region")
+    print("   （如 AXI 尾 8 KB 用 region7 压住覆盖整块 AXI 的 region2，见 mpu.c）。")
     print("   做完后重跑本脚本，② 应由 %d 变成 0。" % EXPECT_B)
     return 0
 
