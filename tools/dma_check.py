@@ -36,8 +36,9 @@
 import sys
 import time
 
-sys.path.insert(0, "tools")
-import bench
+# 注意：bench 延迟到 main() 内导入 —— bench 模块加载时会执行 symtab()，
+# 依赖本机 Windows 路径的 arm-none-eabi-nm.exe；宿主单元测试只导入纯函数
+# judge()/parse_args()，不得触发探针环境初始化。
 
 # 台架参数，必须与 src/dma_bench.c 的 DMA_BENCH_WORDS 一致
 WORDS = 64
@@ -174,6 +175,10 @@ def rd_ppb(addr):
 
 
 def main():
+    global bench
+    sys.path.insert(0, "tools")
+    import bench
+
     args = sys.argv[1:]
     legacy = parse_args(args)
     if legacy is None:
