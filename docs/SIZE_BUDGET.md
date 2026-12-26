@@ -16,7 +16,9 @@
 
 > **R16 交付冻结约束（2026-12-26）**：以下 DTCM heap0、ESP32 IRAM/DRAM 数值为本阶段硬约束，
 > 阈值由 `ci/size_budget.json` + `ci/check_size_budget.py` 强制，**不得为通过检查而上调警戒线**；
-> 新增全局量放 `.bss_sram2` / 非 DTCM 段，避免重演 DTCM `.bss` 挤爆 heap0 ⇒ 开机 HardFault。
+> 新增全局变量必须先评估内存区域余量、DMA 可达性及缓存一致性：**普通状态量**优先使用合适的非 DTCM 区域（如 `.bss_sram2`），
+> 不得挤占 DTCM `.bss`/heap0（曾实测仅 +104 B 即挤爆 heap0 ⇒ 开机 HardFault）；
+> **DMA 缓冲区**必须遵循对应外设的专属内存布局（如 SDMMC1 IDMA 缓冲固定放在 AXI 尾部，非缓存 DMA 区见 SRAM1/SRAM3 分配）。
 
 ## 1. STM32H743VIT6（当前基线：2026-12-26，固件 bin `520faa13…` / 1,736,832 B）
 
