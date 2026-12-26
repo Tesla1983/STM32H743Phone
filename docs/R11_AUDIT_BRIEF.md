@@ -231,6 +231,19 @@
 | WiFi/NTP/天气 | `tools/weather_shot.py --data-only` + ESP32 开机日志 | PASS（NTP 校时、归属地 HTTP 备份柳州、城市 3/3） |
 | SPI/UART 链路 | `tools/cmd_link_check.py`、`tools/uart_check.py` | PASS（命令方向 + 推送方向） |
 | 蓝牙文件 | `bt_file_check` / `bt_real_check` / `bt_failover_check` / 20 轮 OPEN 压力 | PASS（见 3.5/3.6） |
+| DMA 一致性 | `tools/dma_check.py`（默认 R16 严格模式） | PASS（①/②/③ 均 0 失配，rc=0）；故障注入见下表 |
+
+**DMA 一致性台架验收与故障注入记录（2026-12-26，提交 `4682047`）**：
+CI 不执行板级 `tools/dma_check.py`，以下为板上实测（默认模式严格要求 `g_dma_b_mismatch == 0`，非零返回 2，
+历史对照需显式 `--legacy-cache` 且退出码恒 2；`src/dma_bench.c` 仅用例 B 注释同步，STM32 固件哈希不变）：
+
+| 场景 | 退出码 | 判定 |
+|---|---:|---|
+| 默认模式，上板真实 ② 失配 = 0（①/③ 亦 0） | 0 | PASS（L3 非缓存生效） |
+| 默认模式，注入 ② 失配 = 64（全部陈旧/MPU 回归） | 2 | FAIL（正确拒绝） |
+| 默认模式，注入 ② 失配 = 17（部分失配） | 2 | FAIL（正确拒绝，不留半对半放行） |
+| `--legacy-cache` 历史对照，真实 ② = 0 | 2 | FAIL（无历史风险可复现，不作验收） |
+| 未知参数 | 1 | FAIL（正确拒绝） |
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 
