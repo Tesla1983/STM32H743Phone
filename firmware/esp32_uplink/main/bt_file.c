@@ -10,6 +10,7 @@
 #include "esp_timer.h"        /* esp_timer_get_time()：裸流 EOF 的空闲计时 */
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "bt_file";
 
@@ -42,14 +43,15 @@ static const char *TAG = "bt_file";
  * 不会误判。⇒ 只有在"缓冲空 + 2 s 没新字节"时才判收全，两个条件互相兜底。 */
 #define BF_EOF_IDLE_MS   2000u
 
-/* ---- SPP ingress 环（Bluedroid 回调 → uplink_cmd 任务）---------------------
+/* ---- SPP ingress 环（Bluedroid 回调 → bt_file 持有 s_lock 的消费方）---------
  * 回调只把原始字节拷进来，不解析头、不碰会话状态（2026-12-25 审计 P1）：
- *   s_spp_head 仅回调写，s_spp_tail 仅命令任务写，双方同在 s_spp_mux 下访问。
- * 2048 B：实测 SPP 吞吐 ~16 KB/s（bt_file_check 102198 B / 6167 ms），命令任务
- * ≤50 ms 轮询 ⇒ 一拍约 0.8 KB，留 ~2.5× 余量；超限时计 g_btf_spp_drop 而不是静默丢。
- * ESP32 DRAM 余量也紧（见 SIZE_BUDGET.md），故 ingress 环取 2 KB 而非 4 KB。
- * 数据进入 16 KB 解析环前由命令任务统一消费，故 s_ring 的 head/tail 由命令任务
- * 独占，不再与回调共享。 */
+ *   s_spp_head 仅回调写，s_spp_tail 仅在 s_lock 内消费方写，双方同在 s_spp_mux 下访问。
+ * 2048 B：2026-12-26 审计 P1 复核实测瓶颈不在容量而在消费速率——旧实现每次
+ * bt_file_poll() 只取 256 B，命令任务无 UART 命令时 50 ms 才一拍 ⇒ 消费上限
+ * 5.12 KB/s，低于 SPP 入流（自测管道实测 ~16 KB/s），ingress 必然溢出。
+ * 现在 bt_file_poll() 一次调用连续排空（数据环满即停，背压留在 ingress），
+ * 消费随数据环容量走。ingress 仍保留 2 KB（DRAM 紧，见 SIZE_BUDGET.md），
+ * 真溢出丢字节时计 g_btf_spp_drop 并把会话置 BT_FILE_ERROR（不再静默继续）。 */
 #define BF_SPP_CAP   2048u
 #define BF_SPP_MASK  (BF_SPP_CAP - 1u)
 static uint8_t           s_spp_ring[BF_SPP_CAP];
@@ -57,19 +59,21 @@ static volatile uint32_t s_spp_head;
 static volatile uint32_t s_spp_tail;
 static portMUX_TYPE      s_spp_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t  s_peer_evt;       /* 0=无事件 1=已连接 2=断开；回调单写 */
+static volatile uint8_t  s_spp_drop_evt;   /* 回调侧置 1：本会话 ingress 溢出丢过字节 */
 
 static uint8_t           s_ring[BF_RING_CAP];
 static volatile uint32_t s_head;          /* 写（命令任务：consume_spp / 自测源） */
 static volatile uint32_t s_tail;          /* 读（命令任务：bt_file_take） */
 static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* 会话状态：**uplink_cmd 命令任务是唯一所有者**（2026-12-25 审计 P1）。
- *   · Bluedroid 回调任务：只调 bt_file_spp_push / bt_file_spp_peer_event，
- *     仅写 ingress 环与 s_peer_evt，不读写下列任何会话状态；
- *   · uplink_cmd 命令任务：bt_file_poll（消费 ingress + 头解析 + 收尾判定）、
- *     open / abort / take / get_chunk / state / name / size / recv。
- * 因此 s_state / s_name / s_size / s_recv / s_last_rx_ms 等无需逐字段加锁，
- * 临界区只保护双任务共享的 ingress 环 head/tail 与 s_peer_evt。 */
+/* 会话状态：**所有对外入口都在递归互斥量 s_lock 下串行访问**（2026-12-26 修正）。
+ *   · Bluedroid SPP 回调：只碰 s_spp_ring/s_spp_head/s_spp_tail/s_peer_evt/
+ *     s_spp_drop_evt（均在 s_spp_mux 下），不读写下列任何会话状态，也不取 s_lock；
+ *   · SPI 从机任务：经 uplink_cmd 的 $?BTF,OPEN/GET/ABORT 与 bt_file_take()
+ *     （其内部也调 poll）直接进 bt_file；
+ *   · uplink_cmd 命令任务：UART 回退命令 + 每拍 bt_file_poll()。
+ *   ⇒ SPI 路径与命令任务会并发进入 bt_file（旧注释"单所有者"不成立），
+ *     故用 s_lock 统一串行化；s_mux 仍只护 16 KB 数据环 head/tail 的拷贝。 */
 static volatile int      s_state;
 static char              s_name[BF_NAME_MAX];
 static volatile uint32_t s_size;
@@ -98,6 +102,8 @@ static uint8_t  s_rowbuf[BF_MAX_W * 3u];
 volatile uint32_t g_btf_spp_rx;
 volatile uint32_t g_btf_spp_drop;
 volatile uint32_t g_btf_spp_consume;
+volatile uint32_t g_btf_spp_hwm;     /* ingress 环历史最高占用（字节） */
+volatile uint32_t g_btf_spp_fail;    /* 因 ingress 溢出把会话置 ERROR 的次数 */
 volatile uint32_t g_btf_rx_bytes;
 volatile uint32_t g_btf_tx_bytes;
 volatile uint32_t g_btf_overrun;
@@ -125,6 +131,26 @@ volatile uint32_t g_eof_fired;    /* 成功判定收全的次数 */
 static uint8_t  s_last[BT_FILE_CHUNK_MAX];
 static uint32_t s_last_len;
 static int      s_has_last;
+
+/* ---------------------------------------------------------------------------
+ * 会话互斥（递归：get_chunk → take → poll 存在嵌套）
+ * ------------------------------------------------------------------------- */
+static StaticSemaphore_t s_lock_buf;
+static SemaphoreHandle_t s_lock;
+
+static void bt_lock(void)
+{
+    if (s_lock != NULL) {
+        (void)xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    }
+}
+
+static void bt_unlock(void)
+{
+    if (s_lock != NULL) {
+        (void)xSemaphoreGiveRecursive(s_lock);
+    }
+}
 
 /* ---------------------------------------------------------------------------
  * 环形缓冲
@@ -296,10 +322,17 @@ size_t bt_file_spp_push(const uint8_t *data, size_t len)
     for (; w < len; w++) {
         uint32_t next = (s_spp_head + 1u) & BF_SPP_MASK;
         if (next == s_spp_tail) {
+            s_spp_drop_evt = 1u;         /* 丢字节：由 bt_file_poll() 判会话失败 */
             break;                       /* ingress 满 */
         }
         s_spp_ring[s_spp_head] = data[w];
         s_spp_head = next;
+    }
+    {
+        uint32_t occ = (s_spp_head - s_spp_tail) & BF_SPP_MASK;
+        if (occ > g_btf_spp_hwm) {
+            g_btf_spp_hwm = occ;
+        }
     }
     portEXIT_CRITICAL(&s_spp_mux);
     g_btf_spp_rx += (uint32_t)w;
@@ -319,50 +352,99 @@ void bt_file_spp_peer_event(bool on)
 /* ---------------------------------------------------------------------------
  * 命令任务侧消费：原始字节 → 头部解析 → 16 KB 数据环
  * ------------------------------------------------------------------------- */
+/* ingress 环还能写多少字节（自测源按整行字节数做背压用）。 */
+static uint32_t spp_free(void)
+{
+    uint32_t used;
+    portENTER_CRITICAL(&s_spp_mux);
+    used = (s_spp_head - s_spp_tail) & BF_SPP_MASK;
+    portEXIT_CRITICAL(&s_spp_mux);
+    return (BF_SPP_CAP - 1u) - used;
+}
+
 static void bt_file_consume_spp(void)
 {
-    uint8_t buf[256];
-    size_t n = 0u;
-
-    portENTER_CRITICAL(&s_spp_mux);
-    while (n < sizeof(buf) && s_spp_tail != s_spp_head) {
-        buf[n++] = s_spp_ring[s_spp_tail];
-        s_spp_tail = (s_spp_tail + 1u) & BF_SPP_MASK;
-    }
-    portEXIT_CRITICAL(&s_spp_mux);
-    if (n == 0u) {
-        return;
-    }
-    g_btf_spp_consume += (uint32_t)n;
-
-    /* 无活动会话：整体丢弃，避免上一会话残留污染新会话 */
+    /* 调用方持有 s_lock。一次调用**连续**把 ingress 排空：直到 ingress 空、
+     * 或 16 KB 数据环已满（背压留在 ingress，不把放不下的字节取出来丢掉）。
+     * 旧实现每次只取 256 B（≤50 ms 一拍 ⇒ 上限 5.12 KB/s），低于 SPP 入流
+     * ⇒ ingress 必然溢出（2026-12-26 审计 P1）。 */
     if (s_state != BT_FILE_WAIT && s_state != BT_FILE_RECV) {
+        /* 无活动会话：把 ingress 排空丢弃，避免上一会话残留污染新会话 */
+        uint32_t occ;
+        portENTER_CRITICAL(&s_spp_mux);
+        occ = (s_spp_head - s_spp_tail) & BF_SPP_MASK;
+        s_spp_tail = s_spp_head;
+        portEXIT_CRITICAL(&s_spp_mux);
+        g_btf_spp_consume += occ;
         return;
     }
 
-    size_t off = 0u;
-    while (off < n && s_in_header) {
-        if (header_feed(buf[off])) {
-            off++;                       /* 这个字节被文件头吃掉 */
-        } else {
-            break;                       /* 头已结束，该字节是正文 */
+    /* 上限 192 批：头部逐字节最多 64 拍 + 正文 16383 B / 256 B ≈ 64 拍。 */
+    uint8_t buf[256];
+    for (uint32_t rounds = 0u; rounds < 192u; rounds++) {
+        if (s_in_header) {
+            if (ring_free() == 0u) {
+                return;                  /* 等数据环腾位置（背压） */
+            }
+            uint8_t c;
+            portENTER_CRITICAL(&s_spp_mux);
+            if (s_spp_head == s_spp_tail) {
+                portEXIT_CRITICAL(&s_spp_mux);
+                return;
+            }
+            c = s_spp_ring[s_spp_tail];
+            s_spp_tail = (s_spp_tail + 1u) & BF_SPP_MASK;
+            portEXIT_CRITICAL(&s_spp_mux);
+            g_btf_spp_consume++;
+            if (header_feed(c)) {
+                continue;                /* 该字节被文件头吃掉 */
+            }
+            /* header_feed 返回 0：头在这一字节结束，它本身就是正文首字节 */
+            s_last_rx_ms = (uint32_t)(esp_timer_get_time() / 1000);
+            {
+                size_t got = ring_push_locked(&c, 1u);
+                s_recv += (uint32_t)got;
+                g_btf_rx_bytes += (uint32_t)got;
+                if (got < 1u) {
+                    g_btf_overrun++;
+                }
+                if (s_state == BT_FILE_WAIT && got > 0u) {
+                    s_state = BT_FILE_RECV;
+                }
+            }
+            continue;
         }
-    }
-    if (off < n) {
-        size_t want = n - off;
+
+        uint32_t freeb = ring_free();
+        if (freeb == 0u) {
+            return;
+        }
+        size_t want = (freeb < sizeof(buf)) ? (size_t)freeb : sizeof(buf);
+        size_t n = 0u;
+        portENTER_CRITICAL(&s_spp_mux);
+        while (n < want && s_spp_tail != s_spp_head) {
+            buf[n++] = s_spp_ring[s_spp_tail];
+            s_spp_tail = (s_spp_tail + 1u) & BF_SPP_MASK;
+        }
+        portEXIT_CRITICAL(&s_spp_mux);
+        if (n == 0u) {
+            return;
+        }
+        g_btf_spp_consume += (uint32_t)n;
         /* 手机还在发 ⇒ 刷新"最后收到字节"的时刻。
-         * ⚠ 不管 got 是否为 0 都刷新：got==0 表示缓冲满、手机被流控卡住，
-         *   那也是"手机仍在发送中"，绝不能因此判文件发完了（缓冲满时下面的
-         *   "环已排空"判据本来也不成立，两处互相兜底）。 */
+         * ⚠ got==0（数据环满）也刷新：那是手机仍在发送中、只是被流控卡住，
+         *   不能因此判文件发完了（环空判据此时也不成立，两处互相兜底）。 */
         s_last_rx_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        size_t got = ring_push_locked(buf + off, want);
-        s_recv += (uint32_t)got;
-        g_btf_rx_bytes += (uint32_t)got;
-        if (got < want) {
-            g_btf_overrun++;
-        }
-        if (s_state == BT_FILE_WAIT && got > 0u) {
-            s_state = BT_FILE_RECV;
+        {
+            size_t got = ring_push_locked(buf, n);
+            s_recv += (uint32_t)got;
+            g_btf_rx_bytes += (uint32_t)got;
+            if (got < n) {
+                g_btf_overrun++;
+            }
+            if (s_state == BT_FILE_WAIT && got > 0u) {
+                s_state = BT_FILE_RECV;
+            }
         }
     }
 }
@@ -414,17 +496,28 @@ static void bt_file_eof_check(void)
     }
 }
 
-void bt_file_poll(void)
+static void bt_file_poll_locked(void)
 {
-    /* 会话状态唯一所有者 = 调用本函数的 uplink_cmd 任务：
-     * 应用 SPP 回调投递的连接事件，再把 ingress 环里的原始字节统一解析/入数据环。 */
+    /* 应用 SPP 回调投递的连接事件与溢出事件，再把 ingress 环排空解析/入数据环。
+     * 调用方持有 s_lock（SPI 取块路径与命令任务都会进来）。 */
     uint8_t evt;
+    uint8_t drop_evt;
     portENTER_CRITICAL(&s_spp_mux);
     evt = s_peer_evt;
     s_peer_evt = 0u;
+    drop_evt = s_spp_drop_evt;
+    s_spp_drop_evt = 0u;
     portEXIT_CRITICAL(&s_spp_mux);
     if (evt != 0u) {
         s_peer = (evt == 1u);
+    }
+    if (drop_evt != 0u && (s_state == BT_FILE_WAIT || s_state == BT_FILE_RECV)) {
+        /* ingress 溢出丢过字节 ⇒ 文件流已断：明确置 ERROR，不让残缺文件走正常收全。 */
+        s_state = BT_FILE_ERROR;
+        g_btf_spp_fail++;
+        ESP_LOGE(TAG, "SPP ingress 溢出丢字节 ⇒ 会话置 ERROR（spp_rx=%lu drop=%lu hwm=%lu）",
+                 (unsigned long)g_btf_spp_rx, (unsigned long)g_btf_spp_drop,
+                 (unsigned long)g_btf_spp_hwm);
     }
 
     if (s_test_on == 0) {
@@ -435,35 +528,45 @@ void bt_file_poll(void)
         bt_file_eof_check();
         return;
     }
+    /* 2026-12-26：自测源改为经 SPP ingress 环灌入（bt_file_spp_push →
+     * bt_file_consume_spp → 16 KB 数据环），与真实 SPP 回调完全同一条路径。
+     * 旧实现直接 ring_push_locked 只测到数据环以下，ingress 的排空/背压/溢出
+     * 计数在无手机时从未被覆盖（R14 审计指出的验收缺口）。 */
     if (s_test_hdr_sent == 0) {
         uint8_t h[54];
         bmp_header(h, s_test_w, s_test_h);
-        if (ring_push_locked(h, sizeof(h)) == sizeof(h)) {
+        if (spp_free() >= sizeof(h) &&
+            bt_file_spp_push(h, sizeof(h)) == sizeof(h)) {
             s_test_hdr_sent = 1;
+            bt_file_consume_spp();
         }
         return;
     }
 
     uint32_t stride = bmp_row_bytes(s_test_w);
-    while (s_test_row < s_test_h) {
-        if (ring_free() < stride) {
-            break;                       /* 环不够一整行：等下一拍 */
-        }
+    while (s_test_row < s_test_h && spp_free() >= stride) {
         bmp_row(s_rowbuf, s_test_w, s_test_row);
-        if (ring_push_locked(s_rowbuf, stride) < stride) {
-            g_btf_overrun++;
-            break;
+        if (bt_file_spp_push(s_rowbuf, stride) < stride) {
+            break;                       /* 不应发生（上面已确认空间够） */
         }
         s_test_row++;
+        bt_file_consume_spp();           /* 数据环有空位就立刻搬过去 */
     }
+    /* 无论是否还有行要推，都把 ingress 里已推的余量搬进数据环：
+     * 否则最后一行推完、而数据环当时恰好满时，留在 ingress 的尾字节再没人搬
+     * （旧判断 `if (spp_free() < stride)` 在尾量 < stride 时不会触发）。 */
+    bt_file_consume_spp();
 
-    /* 收满：整张图都进环了（s_recv 是"生产的字节数"，自测源与真实 SPP 语义一致） */
-    if (s_test_row >= s_test_h && s_test_hdr_sent == 1) {
-        s_recv = s_size;
-        if (s_state == BT_FILE_RECV && ring_free() == BF_RING_CAP - 1u - 0u) {
-            /* 环空 = STM32 已全部取走 */
-        }
-    }
+    /* 收满：不在这里改 s_recv —— 它由 bt_file_consume_spp() 按真正搬进数据环的
+     * 字节累加（与真实 SPP 语义一致）。必须在 ingress 排空后才可能凑满 s_size，
+     * 否则提前置 s_size 会在尾部字节还留在 ingress 时就被 take() 判 DONE 丢尾。 */
+}
+
+void bt_file_poll(void)
+{
+    bt_lock();
+    bt_file_poll_locked();
+    bt_unlock();
 }
 
 /* ---------------------------------------------------------------------------
@@ -479,6 +582,7 @@ static void session_reset(void)
     portENTER_CRITICAL(&s_spp_mux);
     s_spp_head = 0u;
     s_spp_tail = 0u;
+    s_spp_drop_evt = 0u;
     portEXIT_CRITICAL(&s_spp_mux);
     s_state   = BT_FILE_IDLE;
     s_name[0] = '\0';
@@ -501,21 +605,26 @@ static void session_reset(void)
 
 bool bt_file_open(void)
 {
+    bt_lock();
     session_reset();
     s_state = BT_FILE_WAIT;
     s_peer  = false;
     g_btf_sessions++;
+    bt_unlock();
     ESP_LOGI(TAG, "文件会话开启，等待对端连接 / 文件头");
     return true;
 }
 
 void bt_file_abort(void)
 {
+    bt_lock();
     if (s_state == BT_FILE_IDLE) {
+        bt_unlock();
         return;
     }
     ESP_LOGW(TAG, "文件会话中止（已收 %lu 字节）", (unsigned long)s_recv);
     session_reset();
+    bt_unlock();
 }
 
 bool bt_file_test_open(unsigned w, unsigned h)
@@ -523,6 +632,7 @@ bool bt_file_test_open(unsigned w, unsigned h)
     if (w < 8u || w > BF_MAX_W || h < 8u || h > BF_MAX_H) {
         return false;
     }
+    bt_lock();
     session_reset();
     s_test_on  = 1;
     s_test_w   = w;
@@ -533,6 +643,7 @@ bool bt_file_test_open(unsigned w, unsigned h)
     s_state    = BT_FILE_RECV;
     s_in_header = 0;                     /* 自测不走头部解析 */
     g_btf_sessions++;
+    bt_unlock();
     ESP_LOGI(TAG, "自测会话: %ux%u BMP = %lu 字节", w, h, (unsigned long)s_size);
     return true;
 }
@@ -545,7 +656,8 @@ size_t bt_file_take(uint8_t *buf, size_t cap)
     if (buf == NULL || cap == 0u) {
         return 0u;
     }
-    bt_file_poll();                      /* 自测源按需补货 */
+    bt_lock();
+    bt_file_poll_locked();               /* 自测源按需补货 / SPP ingress 排空 */
 
     size_t n = 0u;
     portENTER_CRITICAL(&s_mux);
@@ -565,33 +677,46 @@ size_t bt_file_take(uint8_t *buf, size_t cap)
         g_btf_done++;
         ESP_LOGI(TAG, "文件收全: %s %lu 字节", s_name, (unsigned long)s_size);
     }
+    bt_unlock();
     return n;
 }
 
 /* ---------------------------------------------------------------------------
  * 按序号取块（命令层唯一入口）—— 序号语义见 bt_file.h
  * ------------------------------------------------------------------------- */
-uint32_t bt_file_next_seq(void) { return s_seq; }
+uint32_t bt_file_next_seq(void)
+{
+    uint32_t v;
+    bt_lock();
+    v = s_seq;
+    bt_unlock();
+    return v;
+}
 
 int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
 {
     if (buf == NULL || out_len == NULL || cap < BT_FILE_CHUNK_MAX) {
         return -1;
     }
+    int rc = 0;
 
+    bt_lock();
     /* ---- ① 主机要的正是"下一块"：从环里取新的 ---- */
     if (seq == s_seq) {
         size_t n = bt_file_take(buf, cap);
         if (n == 0u) {
-            return 0;                    /* 暂时没有数据：让主机稍后再来 */
+            rc = 0;                      /* 暂时没有数据：让主机稍后再来 */
+        } else {
+            memcpy(s_last, buf, n);      /* 留副本供重传 */
+            s_last_len = (uint32_t)n;
+            s_has_last = 1;
+            s_seq++;
+            g_btf_chunks++;
+            *out_len = n;
+            rc = 1;
         }
-        memcpy(s_last, buf, n);          /* 留副本供重传 */
-        s_last_len = (uint32_t)n;
-        s_has_last = 1;
-        s_seq++;
-        g_btf_chunks++;
-        *out_len = n;
-        return 1;
+        bt_unlock();
+        return rc;
     }
 
     /* ---- ② 主机要"上一块"：说明它那边 CRC 没过，原样重发 ---- */
@@ -599,6 +724,7 @@ int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
         memcpy(buf, s_last, s_last_len);
         *out_len = s_last_len;
         g_btf_retx++;
+        bt_unlock();
         ESP_LOGW(TAG, "重发第 %lu 块（%lu 字节）", (unsigned long)seq,
                  (unsigned long)s_last_len);
         return 1;
@@ -606,6 +732,7 @@ int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
 
     /* ---- ③ 其它序号：对不上（主机可能刚复位完，序号从头来）---- */
     g_btf_badseq++;
+    bt_unlock();
     ESP_LOGW(TAG, "GET 序号越界: 请求 %lu，本端下一块是 %lu",
              (unsigned long)seq, (unsigned long)s_seq);
     return -1;
@@ -614,17 +741,84 @@ int bt_file_get_chunk(uint32_t seq, uint8_t *buf, size_t cap, size_t *out_len)
 /* ---------------------------------------------------------------------------
  * 状态查询（供 $BT 帧组装）—— 见 bt_file.h 的声明
  * ------------------------------------------------------------------------- */
-bt_file_state_t bt_file_state(void)          { return (bt_file_state_t)s_state; }
-const char     *bt_file_name(void)           { return s_name; }
-uint32_t        bt_file_size(void)           { return s_size; }
-uint32_t        bt_file_recv(void)           { return s_taken; }   /* 报"已交付 STM32 的量"更贴合进度条 */
-uint32_t        bt_file_taken(void)          { return s_taken; }
-bool            bt_file_is_open(void)        { return s_state == BT_FILE_WAIT || s_state == BT_FILE_RECV; }
-void            bt_file_set_peer_connected(bool on) { s_peer = on; }
-bool            bt_file_peer_connected(void) { return s_peer; }
+bt_file_state_t bt_file_state(void)
+{
+    bt_file_state_t st;
+    bt_lock();
+    st = (bt_file_state_t)s_state;
+    bt_unlock();
+    return st;
+}
+
+/* 返回 s_name 指针（不加锁，供日志/兼容；拼帧请用 bt_file_snapshot）。 */
+const char *bt_file_name(void)               { return s_name; }
+
+uint32_t bt_file_size(void)
+{
+    uint32_t v;
+    bt_lock();
+    v = s_size;
+    bt_unlock();
+    return v;
+}
+
+uint32_t bt_file_recv(void)
+{
+    uint32_t v;
+    bt_lock();
+    v = s_taken;
+    bt_unlock();
+    return v;
+}
+
+uint32_t bt_file_taken(void)                 { return bt_file_recv(); }
+
+bool bt_file_is_open(void)
+{
+    bool open;
+    bt_lock();
+    open = (s_state == BT_FILE_WAIT || s_state == BT_FILE_RECV);
+    bt_unlock();
+    return open;
+}
+
+void bt_file_set_peer_connected(bool on)
+{
+    bt_lock();
+    s_peer = on;
+    bt_unlock();
+}
+
+bool bt_file_peer_connected(void)
+{
+    bool v;
+    bt_lock();
+    v = s_peer;
+    bt_unlock();
+    return v;
+}
+
+void bt_file_snapshot(bt_file_status_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    bt_lock();
+    out->state = (int)s_state;
+    strncpy(out->name, s_name, sizeof(out->name) - 1u);
+    out->name[sizeof(out->name) - 1u] = '\0';
+    out->size = s_size;
+    out->recv = s_taken;
+    bt_unlock();
+}
 
 void bt_file_init(void)
 {
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
+    }
+    bt_lock();
     session_reset();
-    ESP_LOGI(TAG, "bt_file 就绪（环 %u 字节）", (unsigned)BF_RING_CAP);
+    bt_unlock();
+    ESP_LOGI(TAG, "bt_file 就绪（环 %u 字节，入口互斥已启用）", (unsigned)BF_RING_CAP);
 }

@@ -46,10 +46,15 @@
  *   Bluedroid 的 SPP 回调**只**把原始字节推入独立的 SPP  ingress 环
  *   （bt_file_spp_push）并投递连接事件（bt_file_spp_peer_event），
  *   不解析文件头、不碰会话状态 s_state/s_name/s_size/s_recv。
- *   `uplink_cmd` 任务是文件会话状态的**唯一所有者**：在 bt_file_poll() 里
- *   消费 ingress 环、解析 YMFILE 头、把正文推进 16 KB 数据环、维护收尾判定；
- *   OPEN / ABORT / GET / TEST 也全部在该任务里执行。
- *   ⇒ 不需要给会话状态逐字段加锁，也不会在临界区里做字符串处理或打日志。
+ *   ⚠ "会话状态只由 uplink_cmd 任务拥有"并不成立：SPI 命令（$?BTF OPEN/GET/
+ *   ABORT）是在 spi_link 的从机任务里经 uplink_cmd_feed_bytes → handle_line
+ *   直接执行的，UART 回退命令在 uplink_cmd 任务里执行，而 bt_file_poll()
+ *   还在命令任务与 bt_file_take()（SPI 取块路径）里都被调用 ⇒ 两个任务都会
+ *   进 bt_file。凡对外的 bt_file_* 入口在内部递归互斥量 s_lock 下串行执行
+ *   （SPP 回调不取 s_lock，只走 s_spp_mux 保护的无锁 ingress 拷入）；
+ *   ingress 环由 bt_file_poll() 一次调用**连续排空**（不再每 50 ms 只取 256 B），
+ *   数据环满时把字节留在 ingress 当背压；ingress 真溢出丢字节时把会话置
+ *   BT_FILE_ERROR（不让残缺文件走正常完成流程）。
  * ---------------------------------------------------------------------------
  * 对端（手机）发来的文件格式约定
  * ---------------------------------------------------------------------------
@@ -127,6 +132,14 @@ uint32_t bt_file_size(void);      /* 0 = 未知 */
 uint32_t bt_file_recv(void);      /* 已收字节（含尚未被取走的部分） */
 uint32_t bt_file_taken(void);     /* 已被 STM32 取走的字节 */
 bool bt_file_is_open(void);       /* 会话在 WAIT/RECV 中 */
+/* 一次加锁取齐状态快照（拼 $BT / $BS 帧请用它，避免 4 次读之间被另一任务改） */
+typedef struct {
+    int      state;
+    char     name[48];
+    uint32_t size;
+    uint32_t recv;
+} bt_file_status_t;
+void bt_file_snapshot(bt_file_status_t *out);
 /* 对端连接标志（仅命令任务调用；SPP 回调请用 bt_file_spp_peer_event；TEST 会话恒为 true）。 */
 void bt_file_set_peer_connected(bool on);
 bool bt_file_peer_connected(void);
@@ -135,6 +148,8 @@ bool bt_file_peer_connected(void);
 extern volatile uint32_t g_btf_spp_rx;       /* SPP 回调写入 ingress 环的总字节 */
 extern volatile uint32_t g_btf_spp_drop;     /* ingress 环满丢弃的字节 */
 extern volatile uint32_t g_btf_spp_consume;  /* 命令任务从 ingress 环消费的总字节 */
+extern volatile uint32_t g_btf_spp_hwm;      /* ingress 环历史最高占用（字节） */
+extern volatile uint32_t g_btf_spp_fail;     /* ingress 溢出导致会话置 ERROR 的次数 */
 extern volatile uint32_t g_btf_rx_bytes;     /* 解析后进入 16 KB 数据环的总字节 */
 extern volatile uint32_t g_btf_tx_bytes;     /* 被 STM32 取走的总字节 */
 extern volatile uint32_t g_btf_overrun;      /* 16 KB 数据环满丢弃次数 */

@@ -99,6 +99,7 @@ ERR_TEXT = {
     4: "BTE_WRITE —— f_write 短写（卡满 / 卡故障）",
     5: "BTE_STALL —— 长时间没有任何进展",
     6: "BTE_BADSEQ —— 序号对不上 / 重取次数耗尽（中间丢了整块）",
+    7: "BTE_PEER —— 对端报错（$BT state=4：ESP32 ingress 溢出丢字节等）",
 }
 
 

@@ -42,7 +42,7 @@ _KEYS = ["g_bt_sess", "g_bt_chunks", "g_bt_bytes", "g_bt_err", "g_bt_rc",
          "g_spi_cmd_tr_n", "g_cmd_fb_n", "g_spi_err", "g_spi_heal_n"]
 
 _ERR = {0: "NONE", 1: "OPEN(被拒)", 2: "OPEN_TO(没人应)", 3: "SINK", 4: "WRITE",
-        5: "STALL", 6: "BADSEQ"}
+        5: "STALL", 6: "BADSEQ", 7: "PEER_ERR(ESP32报错)"}
 
 
 def rd(k):
@@ -76,6 +76,11 @@ def main():
     if rd("g_boot_magic") != 0x594D4731:
         print("[FAIL] 固件没在跑")
         return
+    # 固定自测尺寸：前序脚本（bt_real_check / bt_failover_check）可能把 g_bt_recv_w/h
+    # 留在别的值（如 128×96 ⇒ 只有 19 块），不改回 224×152 会让"块>=50"判据误报其它失败
+    # （2026-12-26 实测踩中）。
+    bench.wr("g_bt_recv_w", [w])
+    bench.wr("g_bt_recv_h", [h])
     print("=" * 96)
     print("R11-05 定向复现（会话启动命令应答丢失）：%d 轮，每轮等 %.1f s" % (rounds, wait))
     print("SWD 轮询：%s（--poll 会停核干扰 SPI，判通断请用默认的等待期内不碰 SWD）"

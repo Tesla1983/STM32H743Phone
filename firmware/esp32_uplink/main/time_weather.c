@@ -52,6 +52,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"  /* heap_caps_*：最小空闲堆 / 最大连续块日志 */
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_http_client.h"
@@ -141,14 +142,16 @@ static esp_err_t http_body_collector(esp_http_client_event_t *evt)
  *
  * 取值规则（与 wifi_sta.c 一致）：**峰值 ×2，向上对齐到 256 字节**
  *     2032 × 2 = 4064 → 4096（原纯 HTTP 收敛值）
- *   2026-12-25 HTTPS 归属地主源：mbedTLS 握手在任务栈上会增加约 1~2 KB，
- *     故先上调到 6144 B（任务栈运行时从 heap 分配，不进 DRAM .bss），
- *     上板读 uxTaskGetStackHighWaterMark() 后再按"峰值 ×2"收敛。
+ *   2026-12-25 HTTPS 归属地主源：先上调到 6144 B 观察。
+ *   2026-12-26 实测（HTTPS 真握手成功路径，ipinfo.io）：
+ *     6144 B 时 uxTaskGetStackHighWaterMark() = 2028 B ⇒ 峰值 4116 B
+ *     ⇒ 按同一规则 4116 × 2 = 8232，向上对齐 256 ⇒ **8448 B**（余量 ≈ 峰值）。
+ *     代价 +2304 B 运行时堆（实测空闲堆 ~92 KB → ~90 KB），不进 DRAM 静态表。
  *
  * ESP-IDF 的 uxTaskGetStackHighWaterMark() 返回**字节**，
  * 与上游 FreeRTOS 返回「字」不同（task.h:1495-1510），不要乘 4。
  */
-#define UPLINK_TASK_STACK_BYTES   6144
+#define UPLINK_TASK_STACK_BYTES   8448
 
 /* 栈水位打印间隔（秒）。1 秒一次会把日志刷满，30 秒足够观察趋势。 */
 #define STACK_LOG_PERIOD_S        30
@@ -191,13 +194,20 @@ static bool json_get_str(const char *json, const char *key, char *out, size_t ca
 static int  wx_temp_from_text(const char *s);   /* sojson「高温 9℃」→ 90 */
 
 /* 公网 IP 归属地 city → sojson 城市码。
- * 城市码均经 sojson 逐个 HTTP 200 + cityInfo.city 核对（2026-12-17）；
- * 只收国内主要城市，查不到就回退 CITY_CODE —— 不猜码。
- * 匹配用 ascii_strcasestr：HTTPS 主源 ipwho.is 返回英文城市名（如 "Liuzhou"），
- * HTTP 备份 ip-api.com 带 lang=zh-CN 返回中文（如「柳州市」），两套键都收。 */
+ * 城市码均经 sojson 逐个 HTTP 200 + cityInfo.city 核对（2026-12-17；榆林/抚州
+ * 2026-12-26 补核）；只收国内主要城市，查不到就回退 CITY_CODE —— 不猜码。
+ *
+ * 匹配规则（2026-12-26 审计 P2）：
+ *   · 城市名先规范化（ASCII 小写、去空格与撇号、去尾部 UTF-8“市”）后**整名相等**，
+ *     不再用子串匹配（避免 "Yulinshi" 之类把子串误当命中）；
+ *   · 同名跨省的城市在 region 写明省份线索（'|' 分隔，中英文都收）：
+ *     Yulin = 广西玉林 / 陕西榆林，Fuzhou = 福建福州 / 江西抚州；
+ *     接口返回的 region/regionName 必须命中其中一条才生效；region 缺失时
+ *     宁可回退默认城市也不猜。 */
 typedef struct {
-    const char *key;          /* 城市名（中文可带“市”后缀 / 英文名） */
+    const char *key;          /* 城市名（中文不带“市”后缀 / 英文名） */
     const char *code;         /* sojson 城市码 */
+    const char *region;       /* 省份线索（'|' 分隔）；NULL = 不与省份校验 */
 } city_code_map_t;
 
 /* 仅对 ASCII 字母做大小写折叠，UTF-8 中文字节（>=0x80）原样比对。 */
@@ -220,49 +230,121 @@ static const char *ascii_strcasestr(const char *h, const char *n)
     return NULL;
 }
 
+/* 规范化城市名：ASCII 小写、去空格与撇号、去尾部 UTF-8 “市”(E5 B8 82)。 */
+static void city_norm(const char *in, char *out, size_t cap)
+{
+    size_t n = 0u;
+    if (cap == 0u) {
+        return;
+    }
+    if (in != NULL) {
+        for (const char *p = in; *p != '\0' && n + 1u < cap; ++p) {
+            unsigned char c = (unsigned char)*p;
+            if (c == ' ' || c == '\t' || c == '\'') {
+                continue;
+            }
+            if (c >= 'A' && c <= 'Z') {
+                c = (unsigned char)(c + 32);
+            }
+            out[n++] = (char)c;
+        }
+        if (n >= 3u && (unsigned char)out[n - 3u] == 0xE5u &&
+            (unsigned char)out[n - 2u] == 0xB8u && (unsigned char)out[n - 1u] == 0x82u) {
+            n -= 3u;                     /* 去掉“市”后缀 */
+        }
+    }
+    out[n] = '\0';
+}
+
+/* 整名相等（规范化后），不是子串。 */
+static bool city_name_eq(const char *a, const char *b)
+{
+    char na[40], nb[40];
+    city_norm(a, na, sizeof(na));
+    city_norm(b, nb, sizeof(nb));
+    return (na[0] != '\0') && (strcmp(na, nb) == 0);
+}
+
+/* 省份线索匹配：hints 由 '|' 分隔多个别名；region 为空 ⇒ 有线索的城市不命中。 */
+static bool region_match(const char *region, const char *hints)
+{
+    if (hints == NULL || hints[0] == '\0') {
+        return true;
+    }
+    if (region == NULL || region[0] == '\0') {
+        return false;
+    }
+    const char *p = hints;
+    while (*p != '\0') {
+        const char *bar = strchr(p, '|');
+        size_t      len = (bar != NULL) ? (size_t)(bar - p) : strlen(p);
+        if (len > 0u) {
+            char h[24];
+            if (len >= sizeof(h)) {
+                len = sizeof(h) - 1u;
+            }
+            memcpy(h, p, len);
+            h[len] = '\0';
+            if (ascii_strcasestr(region, h) != NULL) {
+                return true;
+            }
+        }
+        if (bar == NULL) {
+            break;
+        }
+        p = bar + 1;
+    }
+    return false;
+}
+
 static const city_code_map_t s_city_map[] = {
-    {"北京",   "101010100"}, {"Beijing",   "101010100"},
-    {"上海",   "101020100"}, {"Shanghai",   "101020100"},
-    {"广州",   "101280101"}, {"Guangzhou", "101280101"},
-    {"深圳",   "101280601"}, {"Shenzhen",  "101280601"},
-    {"杭州",   "101210101"}, {"Hangzhou",  "101210101"},
-    {"成都",   "101270101"}, {"Chengdu",   "101270101"},
-    {"西安",   "101110101"}, {"Xi'an",     "101110101"},
-    {"重庆",   "101040100"}, {"Chongqing", "101040100"},
-    {"武汉",   "101200101"}, {"Wuhan",     "101200101"},
-    {"南京",   "101190101"}, {"Nanjing",   "101190101"},
-    {"天津",   "101030100"}, {"Tianjin",   "101030100"},
-    {"郑州",   "101180101"}, {"Zhengzhou", "101180101"},
-    {"长沙",   "101250101"}, {"Changsha",  "101250101"},
-    {"青岛",   "101120201"}, {"Qingdao",   "101120201"},
-    {"济南",   "101120101"}, {"Jinan",     "101120101"},
-    {"合肥",   "101220101"}, {"Hefei",     "101220101"},
-    {"福州",   "101230101"}, {"Fuzhou",    "101230101"},
-    {"厦门",   "101230201"}, {"Xiamen",    "101230201"},
-    {"昆明",   "101290101"}, {"Kunming",   "101290101"},
-    {"贵阳",   "101260101"}, {"Guiyang",   "101260101"},
-    {"南宁",   "101300101"}, {"Nanning",   "101300101"},
-    {"柳州",   "101300301"}, {"Liuzhou",   "101300301"},
-    {"来宾",   "101300401"}, {"Laibin",    "101300401"},
-    {"桂林",   "101300501"}, {"Guilin",    "101300501"},
-    {"梧州",   "101300601"}, {"Wuzhou",    "101300601"},
-    {"贺州",   "101300701"}, {"Hezhou",    "101300701"},
-    {"贵港",   "101300801"}, {"Guigang",   "101300801"},
-    {"玉林",   "101300901"}, {"Yulin",     "101300901"},
-    {"百色",   "101301001"}, {"Baise",     "101301001"},
-    {"钦州",   "101301101"}, {"Qinzhou",   "101301101"},
-    {"河池",   "101301201"}, {"Hechi",     "101301201"},
-    {"北海",   "101301301"}, {"Beihai",    "101301301"},
-    {"防城港", "101301401"}, {"Fangchenggang", "101301401"},
-    {"海口",   "101310101"}, {"Haikou",    "101310101"},
-    {"兰州",   "101160101"}, {"Lanzhou",   "101160101"},
-    {"乌鲁木齐", "101130101"}, {"Urumqi",  "101130101"},
-    {"沈阳",   "101070101"}, {"Shenyang",  "101070101"},
-    {"长春",   "101060101"}, {"Changchun", "101060101"},
-    {"哈尔滨", "101050101"}, {"Harbin",    "101050101"},
-    {"石家庄", "101090101"}, {"Shijiazhuang", "101090101"},
-    {"太原",   "101100101"}, {"Taiyuan",   "101100101"},
-    {"南昌",   "101240101"}, {"Nanchang",  "101240101"},
+    {"北京",   "101010100", NULL}, {"Beijing",   "101010100", NULL},
+    {"上海",   "101020100", NULL}, {"Shanghai",  "101020100", NULL},
+    {"广州",   "101280101", NULL}, {"Guangzhou", "101280101", NULL},
+    {"深圳",   "101280601", NULL}, {"Shenzhen",  "101280601", NULL},
+    {"杭州",   "101210101", NULL}, {"Hangzhou",  "101210101", NULL},
+    {"成都",   "101270101", NULL}, {"Chengdu",   "101270101", NULL},
+    {"西安",   "101110101", NULL}, {"Xi'an",     "101110101", NULL},
+    {"Xian",   "101110101", NULL},
+    {"重庆",   "101040100", NULL}, {"Chongqing", "101040100", NULL},
+    {"武汉",   "101200101", NULL}, {"Wuhan",     "101200101", NULL},
+    {"南京",   "101190101", NULL}, {"Nanjing",   "101190101", NULL},
+    {"天津",   "101030100", NULL}, {"Tianjin",   "101030100", NULL},
+    {"郑州",   "101180101", NULL}, {"Zhengzhou", "101180101", NULL},
+    {"长沙",   "101250101", NULL}, {"Changsha",  "101250101", NULL},
+    {"青岛",   "101120201", NULL}, {"Qingdao",   "101120201", NULL},
+    {"济南",   "101120101", NULL}, {"Jinan",     "101120101", NULL},
+    {"合肥",   "101220101", NULL}, {"Hefei",     "101220101", NULL},
+    /* 同名跨省：福州（福建）/ 抚州（江西）英文都拼 Fuzhou */
+    {"福州",   "101230101", NULL}, {"Fuzhou",    "101230101", "福建|Fujian"},
+    {"抚州",   "101240401", NULL}, {"Fuzhou",    "101240401", "江西|Jiangxi"},
+    {"厦门",   "101230201", NULL}, {"Xiamen",    "101230201", NULL},
+    {"昆明",   "101290101", NULL}, {"Kunming",   "101290101", NULL},
+    {"贵阳",   "101260101", NULL}, {"Guiyang",   "101260101", NULL},
+    {"南宁",   "101300101", NULL}, {"Nanning",   "101300101", NULL},
+    {"柳州",   "101300301", NULL}, {"Liuzhou",   "101300301", NULL},
+    {"来宾",   "101300401", NULL}, {"Laibin",    "101300401", NULL},
+    {"桂林",   "101300501", NULL}, {"Guilin",    "101300501", NULL},
+    {"梧州",   "101300601", NULL}, {"Wuzhou",    "101300601", NULL},
+    {"贺州",   "101300701", NULL}, {"Hezhou",    "101300701", NULL},
+    {"贵港",   "101300801", NULL}, {"Guigang",   "101300801", NULL},
+    /* 同名跨省：玉林（广西）/ 榆林（陕西）英文都拼 Yulin */
+    {"玉林",   "101300901", NULL}, {"Yulin",     "101300901", "广西|Guangxi"},
+    {"榆林",   "101110401", NULL}, {"Yulin",     "101110401", "陕西|Shaanxi"},
+    {"百色",   "101301001", NULL}, {"Baise",     "101301001", NULL},
+    {"钦州",   "101301101", NULL}, {"Qinzhou",   "101301101", NULL},
+    {"河池",   "101301201", NULL}, {"Hechi",     "101301201", NULL},
+    {"北海",   "101301301", NULL}, {"Beihai",    "101301301", NULL},
+    {"防城港", "101301401", NULL}, {"Fangchenggang", "101301401", NULL},
+    {"海口",   "101310101", NULL}, {"Haikou",    "101310101", NULL},
+    {"兰州",   "101160101", NULL}, {"Lanzhou",   "101160101", NULL},
+    {"乌鲁木齐", "101130101", NULL}, {"Urumqi",  "101130101", NULL},
+    {"沈阳",   "101070101", NULL}, {"Shenyang",  "101070101", NULL},
+    {"长春",   "101060101", NULL}, {"Changchun", "101060101", NULL},
+    {"哈尔滨", "101050101", NULL}, {"Harbin",    "101050101", NULL},
+    {"石家庄", "101090101", NULL}, {"Shijiazhuang", "101090101", NULL},
+    {"太原",   "101100101", NULL}, {"Taiyuan",   "101100101", NULL},
+    {"南昌",   "101240101", NULL}, {"Nanchang",  "101240101", NULL},
 };
 
 /*
@@ -355,8 +437,16 @@ static void geoip_resolve_once(void)
     esp_err_t err = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
     if (err != ESP_OK || code != 200 || s_resp_len == 0) {
-        ESP_LOGW(TAG, "归属地查询失败（err=%s status=%d bytes=%d），使用城市码 %s",
-                 esp_err_to_name(err), code, s_resp_len, s_city_code);
+        if (code == 429) {
+            /* 免费公共接口限流（2026-12-26 审计 P3）：别每分钟继续撞，冷却 30 min；
+             * 期间继续用本地/上次成功的城市码（配置默认值本身就是可靠回退）。 */
+            s_geo_next_us = esp_timer_get_time() + 1800LL * 1000000LL;
+            ESP_LOGW(TAG, "归属地查询被限流（%s HTTP 429）：冷却 30 分钟后重试，暂用城市码 %s",
+                     ep_name, s_city_code);
+        } else {
+            ESP_LOGW(TAG, "归属地查询失败（%s err=%s status=%d bytes=%d），使用城市码 %s",
+                     ep_name, esp_err_to_name(err), code, s_resp_len, s_city_code);
+        }
         esp_http_client_cleanup(cli);
         return;
     }
@@ -374,17 +464,27 @@ static void geoip_resolve_once(void)
         return;
     }
 
+    /* 省份/地区：ipwho.is 与 ipinfo.io 用 "region"，ip-api.com 用 "regionName"。
+     * 只用于同名跨省城市的消歧（Yulin / Fuzhou），不再靠子串猜。 */
+    char region[32] = "";
+    if (!json_get_str(s_resp, "region", region, sizeof(region))) {
+        (void)json_get_str(s_resp, "regionName", region, sizeof(region));
+    }
+
     for (size_t i = 0; i < sizeof(s_city_map) / sizeof(s_city_map[0]); ++i) {
-        if (ascii_strcasestr(city, s_city_map[i].key) != NULL) {
+        if (city_name_eq(city, s_city_map[i].key) &&
+            region_match(region, s_city_map[i].region)) {
             snprintf(s_city_code, sizeof(s_city_code), "%s", s_city_map[i].code);
             s_geo_done = true;   /* 仅成功才停：失败留给 60 s 后的有界重试 */
-            ESP_LOGI(TAG, "公网 IP 归属地: %s → 天气城市 %s（%s）",
-                     city, s_city_code, s_city_map[i].key);
+            ESP_LOGI(TAG, "公网 IP 归属地: %s/%s → 天气城市 %s（%s）",
+                     city, (region[0] != '\0') ? region : "-",
+                     s_city_code, s_city_map[i].key);
             esp_http_client_cleanup(cli);
             return;
         }
     }
-    ESP_LOGW(TAG, "归属地城市「%s」不在映射表，回退城市码 %s", city, s_city_code);
+    ESP_LOGW(TAG, "归属地城市「%s/%s」不在映射表（或省份不符），回退城市码 %s",
+             city, (region[0] != '\0') ? region : "-", s_city_code);
     esp_http_client_cleanup(cli);
 }
 
@@ -866,22 +966,40 @@ static void uplink_task(void *arg)
         }
         /* ⚠ HTTPS 归属地必须在 NTP 校时**之后**：mbedTLS 校验证书有效期需要真实系统时间。
          * 2026-12-25 实测：校时前调 HTTPS 直接 mbedtls_ssl_handshake -0x7280
-         * （X509 证书验证失败，设备时钟还是 1970）。 */
-        geoip_resolve_once();
+         * （X509 证书验证失败，设备时钟还是 1970）。
+         * ⚠ 2026-12-26 审计 P2：这里原来**无条件**调用 —— 首次 NTP 失败时 time_ok
+         *   仍为 false 却照样发 HTTPS，白耗第 1 次 HTTPS 重试。改为仅在 time_ok
+         *   为真时调用；校时未成功时由阶段 3 每秒重试 NTP，成功后立刻补查。 */
+        if (time_ok) {
+            geoip_resolve_once();
+        }
 
         /* ---------- 阶段 3：连着就周期发 ---------- */
         while ((xEventGroupGetBits(ev) & EV_WIFI_CONNECTED) != 0) {
             vTaskDelay(pdMS_TO_TICKS(1000));
 
-            /* 归属地有界重试（仅失败后每 60 s 一次、最多 5 次；成功即空返回）。 */
-            if (!s_geo_done) {
-                geoip_resolve_once();
+            if (!time_ok) {
+                /* 之前没同步成功，趁在线再试一次（每轮最多 15 s）。
+                 * ⚠ 校时成功前不调 geoip（审计 P2 二轮）：HTTPS 验签要真实时间，
+                 *   在 1970 时钟下发起只会白白消耗一次 HTTPS 重试机会。 */
+                time_ok = time_sync_once();
+                if (time_ok) {
+                    time_t   now = time(NULL);
+                    struct tm tmv;
+                    localtime_r(&now, &tmv);
+                    char buf[32];
+                    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
+                    ESP_LOGI(TAG, "NTP 校时成功（%s）: %s", NTP_SERVER, buf);
+                    sec_since_time = TIME_PERIOD_S;    /* 立刻发一帧 */
+                    sec_since_wx   = WEATHER_PERIOD_S; /* 立刻拉一次 */
+                }
+                continue;
             }
 
-            if (!time_ok) {
-                /* 之前没同步成功，趁在线再试一次（每轮最多 15 s） */
-                time_ok = time_sync_once();
-                continue;
+            /* 归属地有界重试（仅失败后每 60 s 一次、最多 5 次；成功即空返回）。
+             * 放在 time_ok 判定之后：HTTPS 源绝不会在未校时的 1970 时钟下发起。 */
+            if (!s_geo_done) {
+                geoip_resolve_once();
             }
 
             if (++sec_since_time >= TIME_PERIOD_S) {
@@ -973,9 +1091,12 @@ static void uplink_task(void *arg)
             /* 栈水位（字节）与堆余量，每 STACK_LOG_PERIOD_S 秒一次 */
             if (++sec_since_stacklog >= STACK_LOG_PERIOD_S) {
                 sec_since_stacklog = 0;
-                ESP_LOGI(TAG, "栈余量 uplink=%u B  堆=%" PRIu32 " B",
+                ESP_LOGI(TAG, "栈余量 uplink=%u B  堆=%" PRIu32 " B  最小堆=%" PRIu32
+                              " B  最大连续=%" PRIu32 " B",
                          (unsigned)uxTaskGetStackHighWaterMark(NULL),
-                         (uint32_t)esp_get_free_heap_size());
+                         (uint32_t)esp_get_free_heap_size(),
+                         (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT),
+                         (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
             }
         }
 

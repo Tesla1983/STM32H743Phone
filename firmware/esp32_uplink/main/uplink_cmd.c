@@ -415,13 +415,17 @@ static void btf_status_broadcast(void)
 {
     char body[96];
     char frame[FRAME_MAX_LEN];
-    const char *nm = bt_file_name();
+    /* 一次加锁取齐状态快照：SPI 路径（从机任务）与命令任务都可能在改会话，
+     * 分 4 次读会出现「state 与 name/size 不同拍」的装配撕裂（2026-12-26）。 */
+    bt_file_status_t bst;
+    bt_file_snapshot(&bst);
+    const char *nm = bst.name;
 
     snprintf(body, sizeof(body), "%d,%s,%lu,%lu",
-             (int)bt_file_state(),
-             (nm != NULL && nm[0] != '\0') ? nm : "-",
-             (unsigned long)bt_file_size(),
-             (unsigned long)bt_file_recv());
+             bst.state,
+             (nm[0] != '\0') ? nm : "-",
+             (unsigned long)bst.size,
+             (unsigned long)bst.recv);
 
     if (frame_build(frame, sizeof(frame), "BT", body) < 0) {
         ESP_LOGW(TAG, "BT 组帧失败（缓冲不足）");
@@ -472,13 +476,17 @@ static void btf_status_broadcast(void)
     {
         static uint32_t s_bt_status_n;
         static int      s_bt_status_prev = -1;
-        int st = (int)bt_file_state();
+        int st = bst.state;
         s_bt_status_n++;
         if (s_bt_status_n <= 2u || (s_bt_status_n & 0x07u) == 0u || st != s_bt_status_prev) {
-            ESP_LOGI(TAG, "→ STM32  $BT state=%d name=%s size=%lu recv=%lu（第 %lu 次）",
-                     st, (nm != NULL && nm[0] != '\0') ? nm : "-",
-                     (unsigned long)bt_file_size(), (unsigned long)bt_file_recv(),
-                     (unsigned long)s_bt_status_n);
+            ESP_LOGI(TAG, "→ STM32  $BT state=%d name=%s size=%lu recv=%lu（第 %lu 次）"
+                          " spp_rx=%lu drop=%lu consume=%lu hwm=%lu fail=%lu",
+                     st, (nm[0] != '\0') ? nm : "-",
+                     (unsigned long)bst.size, (unsigned long)bst.recv,
+                     (unsigned long)s_bt_status_n,
+                     (unsigned long)g_btf_spp_rx, (unsigned long)g_btf_spp_drop,
+                     (unsigned long)g_btf_spp_consume, (unsigned long)g_btf_spp_hwm,
+                     (unsigned long)g_btf_spp_fail);
         }
         s_bt_status_prev = st;
     }
@@ -554,6 +562,17 @@ static void cmd_btf(const char *args)
             return;
         }
         if (r == 0) {
+            /* 会话已置 ERROR（ingress 溢出丢字节 ⇒ 文件流已断）：主动推一帧 $BT
+             * 让主机立刻判失败，别让它干等 GET 到 STALL（12 s）。每个错误会话只推一次。 */
+            static int s_err_pushed;
+            if (bt_file_state() == BT_FILE_ERROR) {
+                if (s_err_pushed == 0) {
+                    s_err_pushed = 1;
+                    btf_status_broadcast();
+                }
+            } else {
+                s_err_pushed = 0;
+            }
             send_rs("BTF", 0, NULL);         /* 暂时没数据 */
             return;
         }

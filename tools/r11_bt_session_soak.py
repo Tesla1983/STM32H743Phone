@@ -75,7 +75,7 @@ def dump_scene(label):
            "是帧/带帧的日志行" if has_dollar else "纯日志噪声行（无帧）"))
 
 _BT_ERR = {0: "NONE", 1: "OPEN(被拒)", 2: "OPEN_TO(没人应)", 3: "SINK",
-           4: "WRITE", 5: "STALL", 6: "BADSEQ"}
+           4: "WRITE", 5: "STALL", 6: "BADSEQ", 7: "PEER_ERR"}
 
 
 def rd(key):

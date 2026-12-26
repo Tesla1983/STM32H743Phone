@@ -184,11 +184,11 @@ python tools/monitor.py --seconds 20
 | `CONFIG_ESP_WIFI_STATUS_INTERVAL_S` | `30` | 状态打印间隔（秒） |
 | `CONFIG_ESP_WIFI_SOFTAP_SUPPORT` | `n` | 只做 STA，裁剪体积 |
 | `CONFIG_UPLINK_GEOIP_ENABLE` | `y` | 按公网 IP 归属地自动选天气城市（三源全失败才回退 `CONFIG_UPLINK_CITY_CODE`） |
-| `CONFIG_UPLINK_GEOIP_URL_HTTPS` | `https://ipwho.is/` | 第 1 次尝试：HTTPS 主源，返回英文 `city`（如 `Liuzhou`），城市级最准 |
-| `CONFIG_UPLINK_GEOIP_URL` | `http://ip-api.com/...` | 第 2/4 次尝试：HTTP 备份，zh-CN 返回中文 `city`（如「柳州」） |
-| `CONFIG_UPLINK_GEOIP_URL_HTTPS2` | `https://ipinfo.io/json` | 第 3/5 次尝试：HTTPS 第二备份，省会级精度（如 `Nanning`），保证不落回北京 |
+| `CONFIG_UPLINK_GEOIP_URL_HTTPS` | `https://ipwho.is/` | 第 1 次尝试：HTTPS 主源，返回英文 `city`（如 `Liuzhou`），城市级最准；2026-12-26 实测本板网络 Cloudflare 443 被拦（DNS 正常），HTTPS 链路已临时用 `ipinfo.io` 验证成功（TLS 握手+验签+JSON，2.3 s） |
+| `CONFIG_UPLINK_GEOIP_URL` | `http://ip-api.com/...` | 第 2/4 次尝试：HTTP 备份，zh-CN 返回 `city` + `regionName`（如「柳州」「广西」）；2026-12-26 起城市名规范化后**整名匹配**、同名省用 region 消歧（Yulin 玉林/榆林、Fuzhou 福州/抚州） |
+| `CONFIG_UPLINK_GEOIP_URL_HTTPS2` | `https://ipinfo.io/json` | 第 3/5 次尝试：HTTPS 第二备份，返回 `city`+`region`（实测本 IP 返回 `Nanning/Guangxi`，精度偏省会，故不作主源）；HTTP 429 时冷却 30 min 再试 |
 | `CONFIG_UPLINK_GEOIP_TIMEOUT_MS` | `8000` | 单次超时；失败后每 60 s 换源重试，最多 5 次，成功即停 |
-| 校时顺序 | NTP → 归属地 | HTTPS 证书校验必须有真实系统时间，故先 NTP 校时再查归属地 |
+| 校时顺序 | NTP → 归属地 | HTTPS 证书校验必须有真实系统时间：阶段 1/3 仅在 `time_ok` 为真时才发起归属地查询（2026-12-26 审计 P2 二轮修正：旧实现在 NTP 失败时仍会调用，白耗 HTTPS 重试） |
 
 改配置**请改 `sdkconfig.defaults`**（公共默认值）或本地私有的
 `sdkconfig.defaults.local`（凭据），不要改 `sdkconfig`——后者是生成物，重跑 CMake 会被覆盖。

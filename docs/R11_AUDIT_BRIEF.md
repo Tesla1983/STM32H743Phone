@@ -1,11 +1,12 @@
-# R11 审计摘要（一页）— R11-04 / R11-05 + 后续修复 + 审计微调（2026-12-25，四轮）
+# R11 审计摘要（一页）— R11-04 / R11-05 + 后续修复 + 审计微调（2026-12-26，五轮）
 
 > 给远程 AI 审计团队的**可复核结论页**。细节见 `docs/ESP32_RADIO_BT_FILE_PLAN.md` §9.5、
 > `docs/IMPROVEMENT_BACKLOG.md` R11-04/R11-05/R12-01/R12-02、
 > `firmware/esp32_uplink/README.md`（WiFi 凭据与「等待天气」排查）。
 > **结论口径**：R11-04 ✅ 闭环；R11-05 的**卡死/坏块判死已修**（一轮），**残留 OPEN_TO 已定位 + 固件自动自愈**
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
-> R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复。
+> R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
+> R14 归属地重试 + HTTPS 主源 ✅；**R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环**。
 > 所有数字为上板实测（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
@@ -13,12 +14,12 @@
 | 项 | 值 |
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
-| 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、R13 审计微调（见仓库 HEAD 提交信息） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `93755d1c0a5b59d2941e934a12ac6a0292fed834b3413cadf19068ac0df5dd94`（1,736,848 B，FLASH 82.82%，heap0 37,112 B） |
-| STM32 ELF | sha256 `fbb92aef37c96f0e42be8c5ea7209d24f65d2b959b34c7db2f605f05c5d4cdf1` |
-| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（1,325,984 B；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
-| 板上一致性 | 2026-12-25 双端复核并重烧：STM32 向量表 `0x08000004=0x08000441` 与当前 ELF 一致，`ci/check_firmware_hash.py` 2/2 PASS；ESP32 已重烧（COM7，`Hash of data verified`） |
-| CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）（R13 见最新 Actions Run）均 **success** |
+| 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、R15（见仓库 HEAD 提交信息） |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1`（1,736,832 B，FLASH 82.82%，heap0 37,112 B） |
+| STM32 ELF | sha256 `93dfcd8639f77b7577331a964e7dd432fbc8f3635eba0c5edae5072af530a7e7a` |
+| ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,424 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
+| 板上一致性 | 2026-12-26 双端重烧（R15）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301） |
+| CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）均 **success**；R15 见最新 Actions Run |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
 
@@ -136,7 +137,7 @@
     与 `header_feed()` 实际行为不符）。
   - 修法：新增 **2 KB SPP ingress 环 + 单字节连接事件**；回调只调 `bt_file_spp_push()`
     （仅拷贝原始字节）与 `bt_file_spp_peer_event()`（仅置位事件），不解析头、不碰会话状态；
-    `uplink_cmd` 任务成为文件会话状态**唯一所有者**，在 `bt_file_poll()` 里消费 ingress、
+    `uplink_cmd` 任务成为文件会话状态**唯一所有者**（⚠ R15 核对：此说法不成立——SPI 从机任务也进 bt_file，已由 R15 递归互斥纠正），在 `bt_file_poll()` 里消费 ingress、
     解析 `YMFILE` 头、推进 16 KB 数据环与 EOF 判定；`session_reset()` 同步清空 ingress 环；
     新增 `g_btf_spp_rx/drop/consume` 诊断量（2 KB 而非 4 KB 是因为 ESP32 DRAM 余量也紧）。
   - 验证：`bt_file_check --snap 0 --wait 40` B0–B6 全 PASS（102198 B / 6160 ms / 16.2 KB/s，
@@ -158,11 +159,48 @@
   `g_spi_ring_full_n` 放 `.bss_sram2`，heap0 未变；ESP32 IRAM 92.99%（余 9,189 B）、
   DRAM 87.73%（余 15,285 B，本轮 ingress 环 +2 KB 后仍在 90% 黄线内）。不改 QSPI 擦除机制。
 
+### 3.5 R15 — 2026-12-26 远程 AI 审计评估与修复（第五轮）
+
+**审计结论逐条核对**（对源码/日志复核）：
+
+| 审计项 | 判定 | 依据 |
+|---|---|---|
+| P1 ingress 只消费 256 B/拍、溢出风险 | ✅ **正确** | 原 `bt_file_consume_spp()` 每次调用只取 256 B；cmd 任务无 UART 命令时 `uart_read_bytes` 50 ms 超时 ⇒ 上限 5.12 KB/s，低于实测 SPP 管道 15~16 KB/s；溢出仅计 `g_btf_spp_drop`、会话仍继续 |
+| 审计前提“R13 已把会话状态统一给 uplink_cmd 单任务” | ❌ **不成立** | SPI 命令路径 `spi_slave_task → uplink_cmd_feed_bytes → handle_line → cmd_btf` 在**从机任务**里执行 `bt_file_open/get_chunk/abort`；`bt_file_take()` 也从从机任务调 `bt_file_poll()` ⇒ 与命令任务的 `bt_file_poll()` 仍并发。R13 只移走了 SPP 回调这一路 |
+| P2 GeoIP 调用仍可能早于 NTP 校时 | ✅ **正确** | 阶段 1 `geoip_resolve_once()` 在 `time_sync_once()` 失败（`time_ok=false`）时仍无条件调用；阶段 3 每秒循环里 geoip 也在 `if (!time_ok)` 重校之前 ⇒ 1970 时钟消耗第 1 次 HTTPS 重试 |
+| P2 Yulin 歧义 / 子串匹配 | ✅ **正确** | `ascii_strcasestr(city, key)` 子串匹配；Yulin 仅映射广西玉林 `101300901`（陕西榆林同拼写被误判）；Fuzhou 同理（福州/抚州） |
+| P2 HTTPS 主备链路未真机验证 | ✅ **正确** | R14 本板仅 HTTP 备份成功（`ipwho.is` Cloudflare 443 被网络拦），未观测 TLS 成功路径与栈水位 |
+| P3 免费接口限流（429）未处理 | ✅ **合理** | 原实现非 200 仅按失败换源，无 429 专门处置/冷却 |
+| P3 审计文档基线过期 | ✅ **正确** | 本文件旧版仍写 ESP32 1,325,984 B / CI `51772652308`，缺 R14 |
+| 资源红线（heap0 余 248 B / ESP32 IRAM 92.99%） | ✅ 与 `SIZE_BUDGET.md` 一致 | — |
+
+**本轮修复**：
+
+1. **P1 会话并发 + ingress 排空**（`bt_file.c/.h`、`uplink_cmd.c`、`src/bt_recv.c`）：
+   - 新增静态递归互斥 `s_lock`，全部对外 `bt_file_*` 入口与 `bt_file_poll()` 串行化（SPP 回调仍只走 `s_spp_mux` 无锁入环）；新增 `bt_file_snapshot()`，`$BT` 帧改用一次加锁快照；
+   - `bt_file_consume_spp()` 一次调用连续排空 ingress（最多 192 批×256 B），数据环满时把字节留在 ingress 作背压（不再取出后丢弃）；
+   - ingress 溢出置会话 `BT_FILE_ERROR`（新增 `g_btf_spp_hwm/fail`）；GET 返回 0 且 state=4 时主动推一帧 `$BT`；STM32 新增 `BTE_PEER=7`，收到 `$BT state=4` 立即 `fail(BTE_PEER)` 并 ABORT（不再干等 12 s STALL、不导入残缺文件）；
+   - `$?BTF,TEST` 自测源改为经 `bt_file_spp_push → bt_file_consume_spp` 同一条 ingress 路径灌入 ⇒ 无手机也能在板验证该路径。
+2. **P2 NTP 门控**（`time_weather.c`）：阶段 1/3 仅在 `time_ok == true` 时调用 `geoip_resolve_once()`；阶段 3 校时成功即补设周期立刻发帧并随后补查。
+3. **P2 城市映射**（`time_weather.c`）：城市名规范化（ASCII 小写、去空格/撇号、去尾部“市”）后**整名相等**；同名跨省加省份线索 `region`：Yulin→广西玉林 `101300901` / 陕西榆林 `101110401`、Fuzhou→福建福州 `101230101` / 江西抚州 `101240401`（后两码经 sojson API 核对）；解析 `region`/`regionName` 校验，缺失宁可不猜。实测 `柳州/广西 → 101300301`。
+4. **P3 429 冷却**：归属地 HTTP 429 时冷却 30 min 并告警，期间沿用当前/默认城市码。
+5. **HTTPS 真机验证 + 栈收敛**：临时把 HTTPS 主源指到本网络可达的 `ipinfo.io`（未改入库配置）实测：NTP 4943 ms → DNS 5153 ms → **2.3 s 完成 TLS 握手+证书校验+JSON**：`公网 IP 归属地: Nanning/Guangxi → 天气城市 101300101（Nanning）`；`uxTaskGetStackHighWaterMark` 2028 B/6144（峰值 4116 B）⇒ 按"峰值×2 对齐 256"上调 `UPLINK_TASK_STACK_BYTES=8448`，实测余量 4284 B；`最小堆=48,712 B`、`最大连续=55,296 B`。正式固件保留 ipwho.is 主源（本板网络 443 被拦，DNS 正常）+ HTTP ip-api 备份（地级市「柳州」优于 ipinfo 省会级「Nanning」）。
+6. **文档基线同步**：本文件、`SIZE_BUDGET.md`、`ci/size_budget.json`、`IMPROVEMENT_BACKLOG.md` R15、`firmware/esp32_uplink/README.md`。
+
+**R15 验证**：
+- `bt_file_check.py --snap 0 --wait 45` 经 ingress 路径两轮均 **B0–B6 全 PASS**：256×152（116,790 B / 7,539 ms / 15.1 KB/s，ESP32 日志 `spp_rx=116790 drop=0 consume=116790 hwm=1847/2047 fail=0`）、最终固件 272×152（124,086 B / 7,776 ms / 15.6 KB/s，GET 无应答 0）；
+- `bt_real_check.py` R0–R5 全 PASS；`bt_failover_check.py` PASS（0 项失败）；
+- `r11_bt_open_stress.py --rounds 20 --wait 12`：20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）；
+- `check_size_budget.py` stm32 / esp32 均 PASS：STM32 bin 1,736,832 B（82.82%，heap0 37,112 B 不变）；ESP32 bin 1,401,424 B（66.83%）、IRAM 92.99%、DRAM 87.83%（余 15,165 B）。
+- **仍未闭环的验证缺口（如实）**：无手机经真实 SPP 推 1 MB/3 MB 文件；当前由"自测源走 ingress 同路径 + 真机 OPEN/ABORT/重连/回退回归"近似，彻底关闭需手机串口 App 配合观察 `spp_rx/drop/hwm`。
+
 ## 四、回归证据（可复跑）
 
-`bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同，最新 3.2 后复跑通过）；
+`bash host_check/ci_check_host.sh`（`phone_shell selftest: OK`，13/13 两遍逐字节同）；
 `ci/check_build_inputs.py` 2/2；`ci/check_size_budget.py stm32 build/ymgui-h743.elf build/ymgui-h743.bin`
-PASS（FLASH 82.82%）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2（`93755d1c… / fbb92aef…`）；`ci/check_size_budget.py stm32 ...` 与 `esp32` 均 PASS。
+PASS（FLASH 82.82%，heap0 37,112 B）；`ci/check_firmware_hash.py build ci/firmware_reference.sha256` 2/2
+（`520faa13… / a6e310c7…`）；`ci/check_size_budget.py esp32 firmware/esp32_uplink` PASS（66.83% / DRAM 87.83%）；
+R15 BT 回归：`bt_file_check` B0–B6、`bt_real_check` R0–R5、`bt_failover_check` PASS、20 轮 stress 20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）。
 
 **诊断工具**：`tools/r11_open_freeze_probe.py`（离线复现器）、`tools/r11_bt_open_stress.py`（含新对账量
 `cmdTr/txBytes/fb/spierr/heal`）、`tools/r11_bt_session_soak.py`、`tools/r11_wedge_evidence.py`、

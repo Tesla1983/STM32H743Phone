@@ -190,7 +190,7 @@
 
 | # | 项 | 动作 / 验收 | 状态 |
 |---|---|---|---|
-| R13-01 | **P1：ESP32 蓝牙文件接收状态统一归属单任务** | `bt_spp.c` 回调不再调 `bt_file_push()` / `bt_file_set_peer_connected()`，改为只调 `bt_file_spp_push()`（2 KB ingress 环、仅拷原始字节）与 `bt_file_spp_peer_event()`（单字节事件）；`uplink_cmd` 任务在 `bt_file_poll()` 里独占消费 ingress、解析 `YMFILE` 头、维护 16 KB 数据环与 EOF 判定；`session_reset()` 清 ingress；新增 `g_btf_spp_rx/drop/consume`。验证：`bt_file_check` B0–B6 全 PASS（102198 B / 6160 ms / 16.2 KB/s）、`bt_real_check` R0–R5 全 PASS、`bt_failover_check` PASS；无手机实发 SPP 字节，竞争消除由单所有者架构 + 回归证明 | ✅ 已实施（2026-12-25） |
+| R13-01 | **P1：ESP32 蓝牙文件接收状态统一归属单任务** | `bt_spp.c` 回调不再调 `bt_file_push()` / `bt_file_set_peer_connected()`，改为只调 `bt_file_spp_push()`（2 KB ingress 环、仅拷原始字节）与 `bt_file_spp_peer_event()`（单字节事件）；`uplink_cmd` 任务在 `bt_file_poll()` 里独占消费 ingress、解析 `YMFILE` 头、维护 16 KB 数据环与 EOF 判定；`session_reset()` 清 ingress；新增 `g_btf_spp_rx/drop/consume`。验证：`bt_file_check` B0–B6 全 PASS（102198 B / 6160 ms / 17.1 KB/s）、`bt_real_check` R0–R5 全 PASS、`bt_failover_check` PASS；⚠ R15 核对：SPI 从机任务也经 `$?BTF`/`take()→poll` 进 bt_file，单所有者不成立，已由 R15-01 互斥串行化纠正 | ✅ 已实施（2026-12-25），R15 补正 |
 | R13-02 | **P2：SPI 命令环整条原子入队** | `spi_link_cmd_enqueue()` 入队前一次性检查整条命令空间，不足则整条拒绝返回 -1 并计 SRAM2 诊断量 `g_spi_ring_full_n`；`uart_link_cmd_ex()` 据此改走 UART8 回退，不再把半截命令当成功返回。验证：UART8 回退由 `bt_failover_check` 注入实测；正常压力 `20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0，heal=0、deg/rec/miss=0、fb=0）` 中 `g_spi_ring_full_n=0` | ✅ 已实施（2026-12-25） |
 | R13-03 | **P3：经典蓝牙单模注释** | `firmware/esp32_uplink/sdkconfig.defaults` 蓝牙段标题改为「经典蓝牙单模 + SPP」，注明 `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y`、BLE 禁用 | ✅ 已实施（2026-12-25） |
 | R13-04 | **资源纪律（持续保持）** | STM32 heap0 37,112 B（余 248 B，本轮新诊断量放 `.bss_sram2`）；ESP32 IRAM 92.99%（余 9,189 B）、DRAM 87.73%（余 15,285 B）。QSPI 擦除延迟按审计建议暂不改 | ✅ 保持 |
@@ -201,3 +201,18 @@
 |---|---|---|---|
 | R14-01 | **A：归属地失败一次即永久回退北京** | `time_weather.c` 原 `geoip_resolve_once()` 在**发请求前**置 `s_geo_done=true`，ip-api.com 偶发 `ESP_ERR_HTTP_CONNECT / sock<0` 后整个开机周期永久钉在默认城市 101010100（北京）。改为仅成功置位，失败每 60 s 有界重试最多 5 次，单次超时 5000→8000 ms；阶段 3 每秒循环里检查重试。实测第 1 次失败后第 2 次成功解析「柳州 → 101300301」并自愈 | ✅ 已实施（2026-12-25） |
 | R14-02 | **B：HTTPS 主源 + 双备份与校时顺序** | 新增 HTTPS 主源 `https://ipwho.is/`（CA 证书包 `esp_crt_bundle_attach`、强制 IPv4、英文城市名映射 ~40 城、ASCII 大小写不敏感匹配），HTTP 备份 ip-api.com，HTTPS 第二备份 `https://ipinfo.io/json`（省会级兜底）；三源按 1/2,4/3,5 次轮换，全失败才回退北京。**关键顺序修复**：HTTPS 证书校验要求真实系统时间，把 `geoip_resolve_once()` 移到 NTP 校时之后（校时前调 HTTPS 实测 `mbedtls_ssl_handshake -0x7280` X509 验证失败）；`uplink` 任务栈 4096→6144 B（实测余量 2020 B），加 DNS 解析结果诊断日志。验证：本板 ipwho.is 的 Cloudflare IP:443 TCP 不可达（DNS 正常、NTP/sojson 正常），HTTP 备份成功解析「柳州」，抓屏 `柳州市 更新 20:30 9° 多云 高 13° 低 8°`；ESP32 bin 1,398,944 B（66.71%）、IRAM 92.99%、DRAM 87.75%，尺寸预算 PASS | ✅ 已实施（2026-12-25） |
+
+
+## 第十五轮 R15：远程 AI 审计评估 + 修复（2026-12-26，P1/P2/P3 二轮）
+
+先逐条对源码/日志核对审计结论：**除一项前提外全部成立**——审计称"R13 已把文件会话状态统一给 uplink_cmd 任务、跨任务缺口已修复"**不成立**：SPI 命令经 `spi_slave_task → uplink_cmd_feed_bytes → handle_line → cmd_btf` 在**从机任务**里执行 `bt_file_open/get_chunk/abort`，且 `bt_file_take()` 也从从机任务调 `bt_file_poll()`，与命令任务的 `bt_file_poll()` 仍并发。其余各条（ingress 消费 256 B/拍仅 5.12 KB/s、溢出丢弃不置失败；GeoIP 早于 NTP 校时；Yulin/Fuzhou 子串匹配歧义；HTTPS 未真机验通；429 未处理；审计文档基线过期）均属实。
+
+| # | 项 | 动作 / 验收 | 状态 |
+|---|---|---|---|
+| R15-01 | **P1 文件会话并发 + ingress 排空** | `bt_file.c/.h`：静态递归互斥 `s_lock` 串行化全部对外入口与 `bt_file_poll()`（SPP 回调仍只走 `s_spp_mux` 无锁入环）；`bt_file_consume_spp()` 一次调用连续排空 ingress（上限 192 批×256 B，数据环满则背压留在 ingress，不再取出丢弃）；ingress 溢出置会话 `BT_FILE_ERROR` 并新增 `g_btf_spp_hwm/fail`；`bt_file_snapshot()` 供 `$BT` 一次加锁取齐。`uplink_cmd.c`：GET 返 0 且 state=4 时主动推一帧 `$BT`。`src/bt_recv.c`：新增 `BTE_PEER=7`，收到 `$BT state=4` 立即 `fail(BTE_PEER)`（不再等 12 s STALL、不导残缺文件）。自测源改为经 `bt_file_spp_push→consume_spp` 同一条 ingress 路径灌入 ⇒ 无手机也能在板覆盖该路径 | ✅ 已实施（2026-12-26） |
+| R15-02 | **P2 GeoIP 早于 NTP 校时** | `time_weather.c`：阶段 1/3 仅 `time_ok == true` 时调用 `geoip_resolve_once()`；阶段 3 校时成功那刻补设周期立刻发帧，随后补查归属地。开机实测日志顺序 `NTP 校时成功 → 归属地查询第 1/5 次` | ✅ 已实施（2026-12-26） |
+| R15-03 | **P2 城市映射歧义** | `time_weather.c`：城市名规范化（ASCII 小写、去空格/撇号/尾部“市”）后**整名相等**（不再 `strstr` 子串）；同名跨省加 `region` 线索：Yulin→广西玉林 `101300901` / 陕西榆林 `101110401`，Fuzhou→福建福州 `101230101` / 江西抚州 `101240401`（榆林/抚州码经 sojson API 核对）；解析 `region`/`regionName` 校验，缺失时不猜。实测 `柳州/广西 → 101300301` | ✅ 已实施（2026-12-26） |
+| R15-04 | **P2 HTTPS 真机验证 + 栈收敛** | 临时将 HTTPS 主源指到本网络可达的 `ipinfo.io` 实测：NTP 4943 ms → 归属地 DNS 5153 ms → 2.3 s 完成 TLS 握手+证书校验+JSON：`公网 IP 归属地: Nanning/Guangxi → 101300101`；`uxTaskGetStackHighWaterMark` 2028 B/6144（峰值 4116 B）⇒ 按"峰值×2 对齐 256"上调 `UPLINK_TASK_STACK_BYTES` 6144→8448，实测余量 4284 B；最小空闲堆 48,712 B、最大连续块 55,296 B。正式固件保留 ipwho.is 主源（本板网络 443 被拦，DNS 正常）+ HTTP ip-api 备份（给出地级市「柳州」，优于 ipinfo 的省会级「Nanning」） | ✅ 已验证（2026-12-26） |
+| R15-05 | **P3 接口限流处理** | 归属地 HTTP 429 时冷却 30 min 再试并日志告警，期间沿用当前/默认城市码；免费源配额属使用边界，记录在 README | ✅ 已实施（2026-12-26） |
+| R15-06 | **P3 文档基线同步** | `R11_AUDIT_BRIEF.md`（版本坐标+3.5 R15+回归证据）、`SIZE_BUDGET.md`、`ci/size_budget.json` 口径、本文件更新；STM32 bin 1,736,824 B（heap0 37,112 B 不变）、ESP32 bin 1,401,424 B（66.83%）、DRAM 109,415 B（87.83%） | ✅ 已实施（2026-12-26） |
+| R15-07 | **回归证据** | `bt_file_check --snap 0 --wait 45` 经 ingress 路径两轮均 B0–B6 全 PASS：256×152（116,790 B / 7,539 ms / 15.1 KB/s，ESP32 `spp_rx=consume=116790 drop=0 hwm=1847/2047 fail=0`）、最终固件 272×152（124,086 B / 7,776 ms / 15.6 KB/s，GET 无应答 0）；`bt_real_check` R0–R5 全 PASS；`bt_failover_check` PASS；`r11_bt_open_stress.py --rounds 20 --wait 12`：20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）。⚠ 未闭环缺口：无手机经真实 SPP 推 1 MB/3 MB 文件 | ⚠ 真实手机 SPP 验收待补 |

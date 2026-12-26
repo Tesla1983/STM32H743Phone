@@ -25,6 +25,7 @@
 #define BTE_WRITE    4u   /* f_write 短写 */
 #define BTE_STALL    5u   /* 长时间没有任何进展 */
 #define BTE_BADSEQ   6u   /* 序号对不上 / 重取次数耗尽（中间丢过整块）*/
+#define BTE_PEER     7u   /* 对端报错（$BT state=4：ESP32 接收缓冲溢出丢字节等）*/
 
 /* ---- 节奏（毫秒）----
  * ⚠ 为什么"刚收到一块就立刻拉下一块"也够安全：GET 本身要走 SPI 命令环
@@ -522,6 +523,10 @@ static int begin(int test, uint32_t w, uint32_t h)
     if (s_fopened) discard_sink();
 
     reset_session();
+    /* 清掉上一会话留下的 $BT 状态镜像：否则 ⑤ 的 state==DONE / 本轮新增的
+     * state==ERROR 判定会拿旧值直接收尾/判死新会话（新会话的 $BT 帧若在
+     * 命令通道上丢一拍就中招）。新会话一律从 0 等对端新帧。 */
+    g_net_btf_state = 0;
     g_bt_err    = BTE_NONE;
     g_bt_rc     = -1;
     g_bt_wr     = 0u;
@@ -775,6 +780,14 @@ void bt_recv_poll(uint32_t now_ms)
     if (s_total == 0u && g_net_btf_size != 0u) s_total = g_net_btf_size;
 
     /* ---- ⑤ 收尾判定 ---- */
+    if (g_net_btf_state == BT_RECV_ERROR)
+    {
+        /* 对端明确报错（2026-12-26）：ESP32 的 bt_file 发现 ingress 溢出丢过
+         * 字节后把 state 置 4 —— 文件流已断，不可能再收全。立刻判失败并发
+         * ABORT，不干等到 STALL(12 s) 才死（也不把残缺文件导进图库）。 */
+        fail(BTE_PEER);
+        return;
+    }
     if (g_net_btf_state == BT_RECV_DONE)
     {
         if (s_total == 0u || s_recv >= s_total) { finish_ok(); return; }

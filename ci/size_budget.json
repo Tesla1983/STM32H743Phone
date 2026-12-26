@@ -2,7 +2,7 @@
   "_comment": "尺寸预算闸门（ci/check_size_budget.py）的阈值口径。每一项的来历与调整规则见 docs/SIZE_BUDGET.md；改这里的数值必须在 commit message 里写明原因。",
 
   "stm32": {
-    "_flash": "内部 FLASH 2 MB；当前 bin 1,736,848 B（82.82%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
+    "_flash": "内部 FLASH 2 MB；当前 bin 1,736,832 B（82.82%）。85% 黄灯、90% 红灯（留给后续功能/字库约 210 KB）。",
     "flash_total": 2097152,
     "flash_warn_ratio": 0.85,
     "flash_max_ratio": 0.90,
@@ -29,13 +29,13 @@
   },
 
   "esp32": {
-    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前 1,398,944 B（66.71%）。75% 黄灯、85% 红灯",
+    "_flash": "模组实焊 4 MB（flash_id 0x4016）；partitions.csv 的 factory 分区 2 MB。bin 当前 1,401,424 B（66.83%）。75% 黄灯、85% 红灯",
     "flash_bytes": 4194304,
     "factory_partition": "factory",
     "app_warn_ratio": 0.75,
     "app_max_ratio": 0.85,
 
-    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 92.99%（余 9,189 B）、DRAM 87.75%（余 15,261 B）；阈值按各自余量给 3%~6% 增长空间",
+    "_ram": "idf.py size --format json2 的静态占用。当前 IRAM 92.99%（余 9,189 B）、DRAM 87.83%（余 15,165 B）；阈值按各自余量给 3%~6% 增长空间",
     "ram": {
       "IRAM":     { "warn_ratio": 0.94, "max_ratio": 0.97 },
       "DRAM":     { "warn_ratio": 0.90, "max_ratio": 0.94 },

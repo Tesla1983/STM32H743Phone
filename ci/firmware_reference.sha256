@@ -2567,5 +2567,25 @@
 #     bt_failover_check PASS；check_size_budget stm32/esp32 均 PASS。
 #   FLASH 1,736,848 B（82.82%），SRAM2 105,672 B（80.62%）；ESP32 bin 1,325,984 B
 #     （63.23%）、IRAM 121,883（92.99%）、DRAM 109,295（87.73%）。
-93755d1c0a5b59d2941e934a12ac6a0292fed834b3413cadf19068ac0df5dd94  ymgui-h743.bin
-fbb92aef37c96f0e42be8c5ea7209d24f65d2b959b34c7db2f605f05c5d4cdf1  ymgui-h743.elf
+# (历史) 93755d1c0a5b59d2941e934a12ac6a0292fed834b3413cadf19068ac0df5dd94  ymgui-h743.bin
+# (历史) fbb92aef37c96f0e42be8c5ea7209d24f65d2b959b34c7db2f605f05c5d4cdf1  ymgui-h743.elf
+#
+# 【2026-12-26 五次更新：R15 对远程 AI 审计的评估 + 修复（有意为之的功能改动，规则 a）】
+#   STM32 src/bt_recv.c：新增 BTE_PEER=7；收到 $BT state=4（ESP32 文件接收会话被置 ERROR）
+#     立即 fail(BTE_PEER) 并 ABORT，不再干等 STALL(12 s) 或把残缺文件导入图库。heap0 37,112 B 不变。
+#   ESP32（重烧 COM7）：
+#     · bt_file.c/.h：新增递归互斥 s_lock 串行化全部对外入口（SPI 从机任务经 $?BTF 与
+#       take()→poll 也会进 bt_file，与命令任务并发）＋ bt_file_snapshot()；consume_spp 改为
+#       一次调用连续排空 ingress（数据环满则背压留在 ingress）；ingress 溢出置会话 ERROR
+#       （g_btf_spp_hwm/fail）；自测源改经 bt_file_spp_push→consume_spp 同路径。
+#     · uplink_cmd.c：$BT 用快照组装；GET 返回 0 且 state=4 时主动推一帧 $BT。
+#     · time_weather.c：NTP 未成功不发起归属地查询（HTTPS 需真实时间）；城市名规范化后
+#       整名匹配 + 省份消歧（Yulin/Fuzhou，补榆林 101110401、抚州 101240401）；HTTP 429
+#       冷却 30 min；uplink 栈 6144→8448（实测峰值 4116×2）；日志加最小堆/最大连续块。
+#   实测：HTTPS 真握手成功（临时主源 ipinfo.io 2.3 s，Nanning/Guangxi→101300101）；
+#     正式固件 NTP→geoip 门控、HTTP 备份解析 柳州/广西→101300301；栈余量 4284 B/8448，
+#     最小空闲堆 48,712 B、最大连续块 55,296 B；bt_file_check（经 ingress）B0-B6 全 PASS
+#     116,790 B/7,539 ms/15.1 KB/s，spp_rx=consume=116790 drop=0 hwm=1847；bt_real_check、
+#     bt_failover_check PASS；20 轮 stress 20/20 全绿（正常 20 / 卡死 0 / OPEN_TO 0 / 其它 0；每轮 50 块，heal/fb/deg/rec/miss/cmdDrop 全 0）；check_size_budget stm32/esp32 PASS。
+520faa1343220bfbf8fe4190fdf9f8d2521d69fae9fe74961bab714c845616f1  ymgui-h743.bin
+a6e310c73d8c9da643af037439d615ae4335bdfe49fd18cd3bee98da640a6656  ymgui-h743.elf
