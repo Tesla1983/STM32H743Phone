@@ -47,6 +47,8 @@ extern volatile uint32_t g_rec_gain_req;   /* 写 1 ⇒ 录音中直接改 REG16
 extern volatile uint32_t g_rec_gain_val;   /* 要写入 REG16 的值（本板：越小增益越大）*/
 /* ★ 补丁27：录音目录扫描的过程量（区分"没扫到"与"扫到了没显示"，SWD 直接读）*/
 extern volatile uint32_t g_rec_scan_req;      /* 写 1 ⇒ 主循环跑一次真实扫描（跑完清 0）*/
+extern volatile uint32_t g_rec_scan_done;     /* 扫描/重命名钩子**完成**计数（单调递增，脚本据此等完成）*/
+extern volatile uint32_t g_rec_scan_busy;     /* 1 = audio_rec_scan_poll 正在执行（扫描/重命名自测）*/
 extern volatile uint32_t g_rec_scan_mount_rc; /* fatfs_ensure_mounted() 返回（0 = 卷可用）*/
 extern volatile uint32_t g_rec_scan_rc;       /* 0 = f_opendir 成功，否则 0xFFFFFFFF */
 extern volatile uint32_t g_rec_scan_entries;  /* 目录条目数（含子目录）*/

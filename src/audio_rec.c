@@ -100,9 +100,16 @@ volatile uint32_t g_rec_scan_attrib[6];        /* 与上面同序的 FAT 属性�
  * 由 tools/rec_rename_check.py 读取，验证 名称收敛→f_rename→列表刷新(正数
  * 返回数量)→新下标 的整条业务链。 */
 #define REC_TEST_BSS __attribute__((used, section(".bss_sram2"), aligned(8)))
+/* 十七审 P2：扫描**完成**标志。原脚本等 g_rec_scan_req 清 0 —— 但固件在真正
+ * 扫描前就清 0，只能证明"请求被取走"，不是"扫描已结束"，脚本被迫固定 sleep。
+ * 现给出 busy + 单调完成计数 done（都放 .bss_sram2，不占 DTCM）。
+ * ⚠ .bss_sram2 是 NOLOAD：启动时由 board_init_memory() 整体清零，带非零初值会丢
+ *   （所以下面 rc1/rc2 只能零初始化，测试开始时再显式写 -99）。 */
+REC_TEST_BSS volatile uint32_t g_rec_scan_busy  = 0u;   /* 1 = 正在扫描/跑重命名自测 */
+REC_TEST_BSS volatile uint32_t g_rec_scan_done  = 0u;   /* 完成计数（每处理完一次请求 +1）*/
 REC_TEST_BSS volatile uint32_t g_rec_rn_step    = 0u;   /* 0 未完成/未跑 2 往返完成 */
-REC_TEST_BSS volatile int32_t  g_rec_rn_rc1     = -99;  /* 第一次（改临时名）返回码 */
-REC_TEST_BSS volatile int32_t  g_rec_rn_rc2     = -99;  /* 第二次（改回原名）返回码 */
+REC_TEST_BSS volatile int32_t  g_rec_rn_rc1     = 0;    /* 第一次（改临时名）返回码（测试开始写 -99）*/
+REC_TEST_BSS volatile int32_t  g_rec_rn_rc2     = 0;    /* 第二次（改回原名）返回码（测试开始写 -99）*/
 REC_TEST_BSS volatile uint32_t g_rec_rn_refound = 0u;   /* 改名后列表按新名找到的次数(0..2) */
 static void rec_rename_selftest(void);
 
@@ -283,6 +290,7 @@ static int rec_list_build(void)
 		{
 			s_rec_scan_rc = -2;
 			s_rec_list_n  = 0;
+			s_rec_play_idx = -1;        /* 十七审 P3：列表作废则播放下标一并作废 */
 			g_rec_scan_rc = 0xFFFFFFFEu;
 			g_rec_scan_n  = 0u;
 			return -2;
@@ -301,6 +309,7 @@ static int rec_list_build(void)
 	{
 		s_rec_scan_rc = -1;
 		s_rec_list_n  = 0;
+		s_rec_play_idx = -1;
 		g_rec_scan_rc = 0xFFFFFFFFu;      /* f_opendir 失败（FRESULT 见 s_rec_scan_rc）*/
 		g_rec_scan_n  = 0u;
 		return -1;
@@ -429,6 +438,7 @@ static int rec_list_build(void)
 		 * 列表清空（与挂载/打开失败同口径），诊断码 0xFFFFFFFD = 读目录中途失败。 */
 		s_rec_scan_rc = -3;
 		s_rec_list_n  = 0;
+		s_rec_play_idx = -1;
 		g_rec_scan_rc = 0xFFFFFFFDu;
 		g_rec_scan_n  = 0u;
 		return -3;
@@ -436,6 +446,26 @@ static int rec_list_build(void)
 
 	s_rec_list_n = n;
 	g_rec_scan_n = (uint32_t)n;
+
+	/* 十七审 P3：扫描成功 ⇒ 按**在播文件名**重新定位播放下标。
+	 *   目录重排（重命名别的录音/删除/新增）或扫描失败恢复后，数组下标不再是
+	 *   稳定身份；这里统一用 rec_resolve_play_index（宿主单测覆盖）重算，
+	 *   无播放会话则清 -1。正在播的文件本身被改名的情况由 renaming 调用方修正。 */
+	{
+		char cur[REC_NAME_MAX];
+		const char* names[REC_LIST_MAX];
+		int k;
+		for (k = 0; k < n; ++k) { names[k] = s_rec_list[k].name; }
+		if ((wav_play_busy() || wav_play_paused()) &&
+		    wav_play_current_name(cur, (int)sizeof(cur)) == 0)
+		{
+			s_rec_play_idx = rec_resolve_play_index(0, -1, cur, names, n);
+		}
+		else
+		{
+			s_rec_play_idx = -1;
+		}
+	}
 	return n;
 }
 
@@ -448,12 +478,17 @@ void audio_rec_scan_poll(void)
 	uint32_t req = g_rec_scan_req;
 	if (req == 0u) { return; }
 	g_rec_scan_req = 0u;
+	g_rec_scan_busy = 1u;
 	if (req == 2u)
 	{
 		rec_rename_selftest();               /* 板测：真实重命名往返 */
-		return;
 	}
-	(void)rec_list_build();
+	else
+	{
+		(void)rec_list_build();
+	}
+	g_rec_scan_busy = 0u;
+	g_rec_scan_done = g_rec_scan_done + 1u;  /* 十七审 P2：完成计数（脚本等这个变化）*/
 }
 
 /* FATFs fdate 折算成「YYYY-MM-DD HH:MM」；年 < 2020（没 RTC / NORTC 默认 1980）视为无日期，
@@ -1119,7 +1154,13 @@ int BoardRec_IsValid(int i)
 
 int BoardRec_PlayIndex(void)
 {
-    if (s_rec_play_idx < 0) { return -1; }
+    /* 十七审 P3：下标必须仍在当前列表范围内 —— 扫描失败清空列表（n=0）或目录
+     * 重排后，旧下标不得被当成有效播放下标返回。 */
+    if (s_rec_play_idx < 0 || s_rec_play_idx >= s_rec_list_n)
+    {
+        s_rec_play_idx = -1;
+        return -1;
+    }
     /* 播放会话可能被别处（音乐 App）接手，或已自然结束 ⇒ 卡片下标作废 */
     if (!wav_play_busy() && !wav_play_paused())
     {
@@ -1203,46 +1244,43 @@ static int rec_rename_op_fatfs(const char* old_path, const char* new_path, void*
     return (f_rename(old_path, new_path) == FR_OK) ? 0 : -1;
 }
 
-/* 重命名刷新上下文：十六审 P3 —— 播放中的卡片不能靠下标保持身份
- * （重命名 B 时若目录重排，正在播的 A 下标会变）。重建前记下正在播放的
- * 完整路径，重建后按路径找回下标。 */
+/* 重命名刷新上下文（十七审 P3 简化）：rec_list_build() 成功时已按"在播文件名"
+ * 刷新 s_rec_play_idx，这里只需知道**被改名的就是正在播的那条** —— 因为卡上已
+ * 是新名而 wav_play 里还记着旧名，重解析会找不到，要由重命名后的新下标修正。 */
 typedef struct
 {
-    char play_path[REC_PATH_MAX];
-    int  had_play;
+    int renaming_play;
 } RecRenameCtx;
 
 static int rec_rename_op_refresh(const char* new_name, void* ctx, int* new_index)
 {
     RecRenameCtx* c = (RecRenameCtx*)ctx;
     int k;
+    int renaming_play = (c != NULL) ? c->renaming_play : 0;
     /* 十六审 P1：rec_list_build() 成功返回**录音数量 n（>=0）**，失败才返回负数；
      * 原判断 `!= 0` 会把"正常扫到 1/12 条"一律误报刷新失败。
      * 适配统一走 rec_refresh_status_from_scan（宿主 C 测试覆盖其语义）。 */
-    if (rec_refresh_status_from_scan(rec_list_build()) != 0) { return -1; }
-
-    /* 十六审 P3：按路径恢复播放下标（不是按下标） */
-    if (c != NULL && c->had_play)
+    if (rec_refresh_status_from_scan(rec_list_build()) != 0)
     {
-        s_rec_play_idx = -1;
-        for (k = 0; k < s_rec_list_n; ++k)
-        {
-            if (strcmp(s_rec_list[k].path, c->play_path) == 0)
-            {
-                s_rec_play_idx = k;
-                break;
-            }
-        }
+        s_rec_play_idx = -1;                         /* 列表已清空，播放下标作废 */
+        return -1;
     }
 
     for (k = 0; k < s_rec_list_n; ++k)
     {
         if (strcmp(s_rec_list[k].name, new_name) == 0)
         {
+            /* 正在播的文件本身被改名 ⇒ 播放下标跟到新位置（否则 rec_list_build
+             * 按旧名找不到，会误清 -1）。 */
+            if (renaming_play)
+            {
+                s_rec_play_idx = rec_resolve_play_index(1, k, NULL, NULL, s_rec_list_n);
+            }
             *new_index = k;
             return 0;
         }
     }
+    if (renaming_play) { s_rec_play_idx = -1; }
     return -1;                                       /* 重建后没找到新名字：同样视为刷新异常 */
 }
 
@@ -1251,14 +1289,8 @@ int BoardRec_Rename(int i, const char* newname)
     if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
     {
         RecRenameCtx ctx;
-        ctx.had_play = 0;
-        ctx.play_path[0] = 0;
-        if (s_rec_play_idx >= 0 && s_rec_play_idx < s_rec_list_n)
-        {
-            int n = snprintf(ctx.play_path, sizeof(ctx.play_path), "%s",
-                             s_rec_list[s_rec_play_idx].path);
-            ctx.had_play = (n > 0 && (size_t)n < sizeof(ctx.play_path)) ? 1 : 0;
-        }
+        /* BoardRec_PlayIndex() 顺带清掉"已停播却残留"的下标，避免误判在播 */
+        ctx.renaming_play = (BoardRec_PlayIndex() == i) ? 1 : 0;
         return rec_rename_flow(s_rec_list[i].path, newname,
                                rec_rename_op_fatfs, rec_rename_op_refresh,
                                &ctx, NULL);
@@ -1271,17 +1303,28 @@ static void rec_rename_selftest(void)
 {
     static const char* TMP_NAME = "REC_RNT.WAV";
     char orig[REC_NAME_MAX];
-    int rc;
+    int rc, k;
 
     g_rec_rn_step = 1u;                  /* 1 = 执行中；2 = 已结束（无论成败） */
     g_rec_rn_rc1 = -99;
     g_rec_rn_rc2 = -99;
     g_rec_rn_refound = 0u;
 
+    /* 十七审 P2：钩子会**真实改卡上文件** —— 先查运行状态，绝不干扰录音/播放
+     * 会话；临时目标名已存在也直接拒绝（不依赖 f_rename 返回 FR_EXIST 兜底）。
+     * 拒绝码（g_rec_rn_rc1）：-95 正在录音/收尾、-94 正在播放/暂停、
+     *   -93 临时名已被其他录音占用、-96 上次未还原、-97 列表为空、-98 扫描失败。 */
+    if (g_rec_state != 0u)                     { g_rec_rn_rc1 = -95; goto done; }
+    if (wav_play_busy() || wav_play_paused())  { g_rec_rn_rc1 = -94; goto done; }
+
     if (rec_list_build() < 0) { g_rec_rn_rc1 = -98; goto done; }  /* 扫不到列表 */
     if (s_rec_list_n <= 0)    { g_rec_rn_rc1 = -97; goto done; }
     (void)snprintf(orig, sizeof(orig), "%s", s_rec_list[0].name);
     if (strcmp(orig, TMP_NAME) == 0) { g_rec_rn_rc1 = -96; goto done; } /* 上次未还原 */
+    for (k = 1; k < s_rec_list_n; ++k)
+    {
+        if (strcmp(s_rec_list[k].name, TMP_NAME) == 0) { g_rec_rn_rc1 = -93; goto done; }
+    }
 
     rc = BoardRec_Rename(0, TMP_NAME);
     g_rec_rn_rc1 = rc;

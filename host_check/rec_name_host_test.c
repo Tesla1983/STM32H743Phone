@@ -6,6 +6,8 @@
  * 十五审 P3：修正 31 字节带扩展名边界；新增 rec_rename_flow() 流程 Mock，
  *   模拟 f_rename 失败 / 列表刷新失败 / 刷新无匹配 / 非法名不调回调，
  *   以及 UI 提示映射 rec_rename_result_hint() 全分支。
+ * 十七审 P3：新增 rec_resolve_play_index() 播放下标重定位测试（按在播文件名
+ *   匹配/重排后换下标/找不到/无播放/正在播的文件本身被改名取新下标）。
  * 由 host_check/ci_check_host.sh 编译并运行（无需开发板/FatFs/HAL）。
  * =========================================================================== */
 #include <stdio.h>
@@ -276,6 +278,30 @@ int main(void)
     CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
                           mock_rename, mock_refresh, &m, &new_idx) == REC_RN_ERR_REFRESH,
           "flow refresh empty dir no match -> -4");
+
+    /* 8. 十七审 P3：扫描/刷新后播放下标按"在播文件名"重定位（不靠下标身份） */
+    {
+        const char* before_names[] = {"REC_0001.WAV", "REC_0002.WAV", "REC_0003.WAV"};
+        const char* after_names[]  = {"REC_0001.WAV", "REC_0003.WAV", "REC_0002.WAV"};
+        CHECK(rec_resolve_play_index(0, -1, NULL, after_names, 3) == -1,
+              "play idx null name -> -1");
+        CHECK(rec_resolve_play_index(0, -1, "", after_names, 3) == -1,
+              "play idx empty name -> -1");
+        CHECK(rec_resolve_play_index(0, -1, "REC_0003.WAV", after_names, 0) == -1,
+              "play idx empty list -> -1");
+        CHECK(rec_resolve_play_index(0, -1, "REC_0003.WAV", after_names, 3) == 1,
+              "play idx reordered matches by name");
+        CHECK(rec_resolve_play_index(0, -1, "REC_9999.WAV", after_names, 3) == -1,
+              "play idx not found -> -1");
+        CHECK(rec_resolve_play_index(0, -1, "REC_0001.WAV", before_names, 3) == 0,
+              "play idx unchanged");
+        CHECK(rec_resolve_play_index(1, 2, "REC_0002.WAV", after_names, 3) == 2,
+              "play idx renaming playing -> new index");
+        CHECK(rec_resolve_play_index(1, 3, "REC_0002.WAV", after_names, 3) == -1,
+              "play idx renaming out of range -> -1");
+        CHECK(rec_resolve_play_index(1, -1, NULL, NULL, 0) == -1,
+              "play idx renaming invalid -> -1");
+    }
 
     if (fails == 0) { printf("rec_name_host_test: OK\n"); return 0; }
     printf("rec_name_host_test: %d failed\n", fails);

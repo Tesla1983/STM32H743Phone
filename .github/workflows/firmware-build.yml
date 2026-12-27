@@ -174,7 +174,7 @@ jobs:
             echo "- SD 参数单测：\`tools/sd_args_host_test.py\` 5/5 PASS（--repeat 严格唯正整数，无需板子）"
             echo "- SD 数据保护单测：\`tools/sd_safety_host_test.py\` 49/49 PASS（恢复写回/读回/失配三者全查、备份状态未知禁止复位、测试读写 rc 与单扇区失配纳入判定，无需板子）"
             echo "- SD 验收流程 Mock：\`tools/sd_flow_host_test.py\` 9/9 PASS（B 阶段 bv==1 三条内部分支全覆盖、均立即退出且 trigger(5) 调用次数为 0，无需板子）"
-            echo "- 录音名规则 C 单测：\`host_check/rec_name_host_test.c\`（经 ci_check_host.sh，直接包含 src/rec_name.h，覆盖大小写/超长/路径容量/负错误码）"
+            echo "- 录音名规则 C 单测：\`host_check/rec_name_host_test.c\`（经 ci_check_host.sh，直接包含 src/rec_name.h，覆盖大小写/超长/路径容量/负错误码/播放下标重定位）"
             echo "- 脚本：\`host_check/ci_check_host.sh\`（不依赖板子）"
           } >> "$GITHUB_STEP_SUMMARY"
 

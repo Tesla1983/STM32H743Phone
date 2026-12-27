@@ -2661,5 +2661,22 @@
 #   资源：FLASH 1,737,640 B（82.86%，+464 B 含板测钩子）；heap0 37,112 B 不变，
 #     SRAM2 105,712 B（80.65%，+32 B 板测结果变量）。
 #   r16-freeze 标签仍指向 b73e3bc，未移动。
-7845393494b8be03ab4109265fc4f6f7c57864245fbfe2664c3235d40eefb0c4  ymgui-h743.bin
-33f37e406f47d8e355afb45153d944aa1fcd576234c130463cf534edc9311b56  ymgui-h743.elf
+# (历史 2026-12-27 十六审) 7845393494b8be03ab4109265fc4f6f7c57864245fbfe2664c3235d40eefb0c4  ymgui-h743.bin
+# (历史 2026-12-27 十六审) 33f37e406f47d8e355afb45153d944aa1fcd576234c130463cf534edc9311b56  ymgui-h743.elf
+#
+# 【2026-12-28 十二次更新：录音板测钩子运行状态保护 + 扫描完成计数 + 播放下标按名重定位（审计十七审）】
+#   src/audio_rec.c：g_rec_scan_req=2 钩子先查运行状态——正在录音/收尾拒 -95、
+#     正在播放/暂停拒 -94、临时名 REC_RNT.WAV 被占拒 -93（不再依赖 f_rename 报错兜底）；
+#     新增 g_rec_scan_busy/g_rec_scan_done（.bss_sram2，单调完成计数，脚本据此等完成，
+#     不再固定 400ms）；rec_list_build 失败清 s_rec_play_idx、成功按"在播文件名"重定位
+#     （rec_resolve_play_index），BoardRec_PlayIndex 增范围校验，正在播文件被改名跟到新下标；
+#     NOLOAD 段 g_rec_rn_rc1/rc2 改零初始化（原 -99 初值启动即丢）。
+#   tools/rec_rename_check.py：扫描完成判据改 g_rec_scan_done 变化+busy==0，去掉固定延时，
+#     拒绝码给出明确原因。
+#   host_check/rec_name_host_test.c：新增播放下标重定位 9 项断言（重排/找不到/无播放/
+#     正在播文件被改名/越界）。
+#   资源：FLASH 1,737,872 B（82.87%，+232 B）；heap0 37,112 B（余 248 B）不变；
+#     SRAM2 105,728 B（80.66%，+16 B：busy/done 两计数与对齐）。
+#   r16-freeze 标签仍指向 b73e3bc，未移动。
+adbca8322e8b6833cb70b23021ef044e3d880c95f1d9b4549e1d3156e7a11888  ymgui-h743.bin
+b9a832d08921f701067280ff7b1037efbbbeaaf4c86f4ec83a9527fbdce7b60a  ymgui-h743.elf
