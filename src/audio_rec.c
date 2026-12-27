@@ -1163,33 +1163,40 @@ int BoardRec_Delete(int i, int* next_valid)
     return 0;
 }
 
-/* 十四审 P2：名称收敛统一走 src/rec_name.h（与宿主单测同一份实现），
- * 错误码统一负数，成功返回新下标（>=0），与 audio_rec.h 注释一致。 */
-int BoardRec_Rename(int i, const char* newname)
+/* 十四审 P2 / 十五审 P3：重命名编排统一走 src/rec_name.h:rec_rename_flow
+ * （与宿主 C 流程 Mock 同一份实现）；错误码统一负数，成功返回新下标（>=0）。 */
+static int rec_rename_op_fatfs(const char* old_path, const char* new_path, void* ctx)
 {
-    char dst[REC_NAME_MAX];
-    if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
-    if (rec_sanitize_name(newname, dst, (int)sizeof(dst), NULL) != 0)
+    (void)ctx;
+    return (f_rename(old_path, new_path) == FR_OK) ? 0 : -1;
+}
+
+static int rec_rename_op_refresh(const char* new_name, void* ctx, int* new_index)
+{
+    int old_i = *(const int*)ctx;
+    int k;
+    if (rec_list_build() != 0) { return -1; }        /* 刷新失败：文件已改名但列表未更新 */
+    for (k = 0; k < s_rec_list_n; ++k)
     {
-        return REC_RN_ERR_NAME;                      /* 非法名或超长，直接拒绝不截断 */
-    }
-    {
-        char full[REC_PATH_MAX];
-        int n = snprintf(full, sizeof(full), "%s/%s", REC_DIR, dst);
-        if (n < 0 || (size_t)n >= sizeof(full)) { return REC_RN_ERR_NAME; }
-        if (f_rename(s_rec_list[i].path, full) != FR_OK) { return REC_RN_ERR_RENAME; }
-    }
-    (void)rec_list_build();                          /* 重建列表（位置可能变）*/
-    /* 重建后找回新名字的下标，方便 UI 续选 */
-    for (int k = 0; k < s_rec_list_n; ++k)
-    {
-        if (strcmp(s_rec_list[k].name, dst) == 0)
+        if (strcmp(s_rec_list[k].name, new_name) == 0)
         {
-            s_rec_play_idx = (s_rec_play_idx == i) ? k : s_rec_play_idx;
-            return k;                                /* 返回新下标 */
+            if (s_rec_play_idx == old_i) { s_rec_play_idx = k; }
+            *new_index = k;
+            return 0;
         }
     }
-    return 0;
+    return -1;                                       /* 重建后没找到新名字：同样视为刷新异常 */
+}
+
+int BoardRec_Rename(int i, const char* newname)
+{
+    if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
+    {
+        int old_i = i;
+        return rec_rename_flow(s_rec_list[i].path, newname,
+                               rec_rename_op_fatfs, rec_rename_op_refresh,
+                               &old_i, NULL);
+    }
 }
 
 /* 分享：把文件**真实复制**到 /YMGUI/SHARE（用户可拔卡由电脑取走）。

@@ -1478,14 +1478,16 @@ static void rec_rn_ok(GYOBJ obj)
 			rec_do_scan();
 			YMGUI_Obj_SetHidden(state.rec_rn_panel, 1);
 			YMGUI_Obj_Invalidate(state.rec_list);
-			rec_set_hint("已重命名");
 		}
-		else if (rc == REC_RN_ERR_NAME)
-			rec_set_hint("重命名失败：名字非法或过长");
-		else if (rc == REC_RN_ERR_INDEX)
-			rec_set_hint("重命名失败：下标无效");
-		else
-			rec_set_hint("重命名失败（卡满/已卸？）");
+		else if (rc == REC_RN_ERR_REFRESH)
+		{
+			/* 十五审 P3：文件已改名成功但列表刷新失败——关闭面板并尽力重扫，
+			 * 不把 0 当新下标，也不用「重命名失败」误导用户。 */
+			rec_do_scan();
+			YMGUI_Obj_SetHidden(state.rec_rn_panel, 1);
+			YMGUI_Obj_Invalidate(state.rec_list);
+		}
+		rec_set_hint(rec_rename_result_hint(rc));
 	}
 }
 

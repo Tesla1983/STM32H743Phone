@@ -10,7 +10,18 @@
  *      31 字符再补 .WAV 会被 snprintf 静默截断，可能丢掉 .WAV 后缀
  *      使录音从列表中消失。
  *
- * 本文件把「扩展名判定 / 名称收敛 / 路径容量」收敛为唯一真相：
+ * 十五审 P3：
+ *   - 带扩展名的最长合法名（31 字节，如 27 主体 + ".wav"）被误拒：
+ *     原实现固定 max_body=cap-5；现改为先允许填满 cap-1，再判断是否需要
+ *     追加 .WAV（只有缺后缀且放不下 ".WAV" 才拒绝），绝不截断。
+ *   - 重命名成功后 rec_list_build() 失败被忽略：新增
+ *     REC_RN_ERR_REFRESH(-4) 与 rec_rename_result_hint()，把「已重命名但
+ *     列表刷新失败」与「重命名失败」区分开。
+ *   - 新增 rec_rename_flow()：重命名编排逻辑（名称收敛→组路径→调 f_rename
+ *     回调→调刷新回调）抽成纯函数，宿主单测可模拟 f_rename 失败/刷新失败/
+ *     目标冲突等全部路径；固件 BoardRec_Rename 与宿主测试共用同一实现。
+ *
+ * 本文件把「扩展名判定 / 名称收敛 / 路径容量 / 重命名流程」收敛为唯一真相：
  *   - REC_NAME_MAX=32（含 '\0'，即文件名最多 31 字符，含 .WAV）
  *   - REC_PATH_MAX=48（含 '\0'，= "/YMGUI/RECORD/" 14 字节 + 31 + '\0'）
  *   - 超长用户输入直接拒绝，不静默截断；卡上超长文件名明确不支持，
@@ -21,14 +32,16 @@
 #define REC_NAME_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #define REC_DIR        "/YMGUI/RECORD"
 #define REC_NAME_MAX   32u   /* 含结尾 '\0' 的录音文件名上限（含 .WAV 后缀） */
 #define REC_PATH_MAX   48u   /* 含结尾 '\0' 的录音完整路径上限 */
 
-#define REC_RN_ERR_RENAME  (-1)  /* f_rename 失败（卡满/已卸/目标冲突） */
-#define REC_RN_ERR_INDEX   (-2)  /* 列表下标非法 */
-#define REC_RN_ERR_NAME    (-3)  /* 文件名非法或超长 */
+#define REC_RN_ERR_RENAME   (-1)  /* f_rename 失败（卡满/已卸/目标冲突） */
+#define REC_RN_ERR_INDEX    (-2)  /* 列表下标非法 */
+#define REC_RN_ERR_NAME     (-3)  /* 文件名非法或超长 */
+#define REC_RN_ERR_REFRESH  (-4)  /* 文件已重命名成功，但列表重建失败（UI 状态需区分） */
 
 /* 末 4 字符是否为 .WAV（不区分大小写）。 */
 static inline int rec_is_wav_ext(const char* s, int len)
@@ -42,23 +55,23 @@ static inline int rec_is_wav_ext(const char* s, int len)
 
 /* 收敛成合法 FAT 文件名：丢非法字符、限长、强制 .WAV 后缀。
  * cap 必须为 dst 缓冲区字节数（>=6）；成功返回 0，输入不可用/超长返回 -1。
+ * 规则（十五审修正）：先按 cap-1 上限复制；已有 .WAV 后缀则只要装入即接受
+ * （31 字节合法名不再误拒）；缺后缀则需再容下 ".WAV"+'\0'，否则拒绝。
  * 超长时 *too_long 置 1（可传 NULL），绝不静默截断。 */
 static inline int rec_sanitize_name(const char* src, char* dst, int cap, int* too_long)
 {
     int k = 0;
-    int max_body;
     const char* p;
 
     if (too_long != NULL) { *too_long = 0; }
     if (src == NULL || src[0] == 0 || dst == NULL || cap < 6) { return -1; }
-    max_body = cap - 5;              /* 预留 ".WAV" + '\0' */
 
     for (p = src; *p != 0; ++p)
     {
         char c = *p;
         if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
             c == '"' || c == '<' || c == '>' || c == '|') { continue; }
-        if (k >= max_body)
+        if (k >= cap - 1)                /* 文件名最多 cap-1 字节 + '\0' */
         {
             if (too_long != NULL) { *too_long = 1; }
             return -1;
@@ -70,6 +83,11 @@ static inline int rec_sanitize_name(const char* src, char* dst, int cap, int* to
 
     if (!rec_is_wav_ext(dst, k))
     {
+        if (k + 4 >= cap)                /* 容不下 ".WAV" + '\0'：拒绝而非截断 */
+        {
+            if (too_long != NULL) { *too_long = 1; }
+            return -1;
+        }
         dst[k++] = '.';
         dst[k++] = 'W';
         dst[k++] = 'A';
@@ -91,6 +109,56 @@ static inline int rec_path_fits(const char* fname)
     if (len <= 0 || (size_t)len >= REC_NAME_MAX) { return 0; }
     if ((int)sizeof(REC_DIR) + len >= (int)REC_PATH_MAX) { return 0; }
     return 1;
+}
+
+/* 重命名结果 → UI 提示文案（UI 与宿主测试共用同一分支表）。 */
+static inline const char* rec_rename_result_hint(int rc)
+{
+    if (rc >= 0) { return "已重命名"; }
+    if (rc == REC_RN_ERR_REFRESH) { return "已重命名，但列表刷新失败"; }
+    if (rc == REC_RN_ERR_NAME) { return "重命名失败：名字非法或过长"; }
+    if (rc == REC_RN_ERR_INDEX) { return "重命名失败：下标无效"; }
+    return "重命名失败（卡满/已卸？）";
+}
+
+/* 重命名流程回调：do_rename 返回 0 成功；do_refresh 返回 0 成功并写 new_index。 */
+typedef int (*rec_rename_op_fn)(const char* old_path, const char* new_path, void* ctx);
+typedef int (*rec_refresh_op_fn)(const char* new_name, void* ctx, int* new_index);
+
+/* 完整重命名编排（纯逻辑，供 BoardRec_Rename 与宿主 Mock 共用）：
+ *   1) rec_sanitize_name 收敛（非法/超长 -> REC_RN_ERR_NAME，不调任何回调）
+ *   2) 组 "%s/%s" = REC_DIR + 名称，并校验完整路径不超 REC_PATH_MAX
+ *   3) do_rename 失败 -> REC_RN_ERR_RENAME（不调刷新）
+ *   4) do_refresh 失败或未给出有效下标 -> REC_RN_ERR_REFRESH（文件已改名）
+ *   5) 成功返回新下标 >= 0，并写 *out_new_index（可传 NULL）
+ * 返回负数错误码见 REC_RN_ERR_*。 */
+static inline int rec_rename_flow(const char* old_path, const char* newname,
+                                  rec_rename_op_fn do_rename,
+                                  rec_refresh_op_fn do_refresh, void* ctx,
+                                  int* out_new_index)
+{
+    char dst[REC_NAME_MAX];
+    char full[REC_PATH_MAX];
+    int n;
+    int idx = -1;
+
+    if (out_new_index != NULL) { *out_new_index = -1; }
+    if (old_path == NULL || old_path[0] == 0 ||
+        do_rename == NULL || do_refresh == NULL)
+    {
+        return REC_RN_ERR_INDEX;
+    }
+    if (rec_sanitize_name(newname, dst, (int)sizeof(dst), NULL) != 0)
+    {
+        return REC_RN_ERR_NAME;
+    }
+    n = snprintf(full, sizeof(full), "%s/%s", REC_DIR, dst);
+    if (n < 0 || (size_t)n >= sizeof(full)) { return REC_RN_ERR_NAME; }
+
+    if (do_rename(old_path, full, ctx) != 0) { return REC_RN_ERR_RENAME; }
+    if (do_refresh(dst, ctx, &idx) != 0 || idx < 0) { return REC_RN_ERR_REFRESH; }
+    if (out_new_index != NULL) { *out_new_index = idx; }
+    return idx;
 }
 
 #endif /* REC_NAME_H */

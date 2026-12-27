@@ -345,7 +345,7 @@ uint32_t    BoardRec_PlayElapsedMs(void);
 uint32_t    BoardRec_PlayTotalMs(void);
 int         BoardRec_PlaySeek(uint32_t ms);
 int         BoardRec_Delete(int i, int* next_valid);     /* 删第 i 条；成功写回 next_valid(-1=空) */
-int         BoardRec_Rename(int i, const char* newname);  /* 重命名；返回新下标 / <0 失败 */
+int         BoardRec_Rename(int i, const char* newname);  /* 重命名；成功返回新下标(>=0)，失败<0（-1 改名失败 / -2 下标 / -3 名字非法或超长 / -4 已改名但列表刷新失败） */
 int         BoardRec_Share(int i);                      /* 复制到 /YMGUI/SHARE；0 = 成功 */
 
 /* ---- 输入法自测（SWD 触发，无需碰屏）----

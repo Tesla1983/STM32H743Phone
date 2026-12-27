@@ -2633,5 +2633,19 @@
 #   src/fatfs_port.c：build_text() 拆开 n++ 与 n 读取，消除 -Wsequence-point UB。
 #   资源：FLASH 1,737,088 B（82.83%，+120 B）；heap0 37,112 B、SRAM2 105,680 B 均不变。
 #   r16-freeze 标签仍指向 b73e3bc，未移动。
-74191ec490e88dad6f075a407c53e94d9752a30ea362b40ed6c40f6df9ea35dd  ymgui-h743.bin
-150a907995abd6c1a72f3f2c50940660af94213be4e2b640779a204d68a0e63a  ymgui-h743.elf
+#
+# 【2026-12-27 十次更新：录音重命名边界与刷新失败区分 + 流程 Mock（审计十五审 P3）】
+#   src/rec_name.h：rec_sanitize_name 改为先填满 cap-1 再判扩展名（31 字节带
+#     .wav 合法名不再误拒；缺后缀需容下 .WAV+' ' 否则拒绝）；新增
+#     REC_RN_ERR_REFRESH(-4)、rec_rename_result_hint()、rec_rename_flow()（纯编排，
+#     f_rename/刷新回调注入，固件与宿主 Mock 共用）。
+#   src/audio_rec.c：BoardRec_Rename 改走 rec_rename_flow；rec_list_build 返回
+#     非 0 或找不到新名时返回 -4（不再假装下标 0 成功）。
+#   files.c：rec_rn_ok 用 rec_rename_result_hint，-4 时关闭面板+触发重扫并提示
+#     「已重命名，但列表刷新失败」。
+#   host_check/rec_name_host_test.c：补 31 字节带扩展名边界、f_rename 失败、
+#     刷新失败/无匹配、非法名不调回调、UI 提示全分支流程 Mock。
+#   资源：FLASH 1,737,176 B（82.84%，+88 B）；heap0 37,112 B、SRAM2 105,680 B 不变。
+#   r16-freeze 标签仍指向 b73e3bc，未移动。
+e9175c4a03783882897f3fbe956acb9727b4c2c21d7ea1729d3d464846c8ce79  ymgui-h743.bin
+197fef3aa7f18f1da21f5c25a923999c662479f5c5bcb153492d9a054d74e1b4  ymgui-h743.elf
