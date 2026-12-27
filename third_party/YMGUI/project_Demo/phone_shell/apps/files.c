@@ -27,6 +27,7 @@
 #include "phone_ui.h"
 #include "phone_host.h"
 #include "phone_shell_board.h"   /* BoardPic_* / BoardNote_* / BoardBt_* / BoardRec_* */
+#include "rec_name.h"            /* REC_NAME_MAX / rec_is_wav_ext / 重命名错误码（与固件同一真相）*/
 
 #include <string.h>
 #include <stdio.h>
@@ -1441,22 +1442,16 @@ static void rec_on_refresh(GYOBJ obj)
 /* 打开重命名浮层：把当前选中的文件名预填进去（去 .WAV 后缀方便改主体）。 */
 static void rec_rn_open(void)
 {
-	char name[32];
+	char name[REC_NAME_MAX];
 	if (BoardRec_ListName(state.rec_selected, name, (int)sizeof(name)) != 0)
 	{
 		rec_set_hint("读取文件名失败");
 		return;
 	}
-	/* 去掉末尾 .WAV 后缀，仅展示主体，让用户输入更易改 */
+	/* 去掉末尾 .WAV 后缀（不区分大小写），仅展示主体；与固件共用 rec_is_wav_ext */
 	{
 		int len = (int)strlen(name);
-		if (len > 4 && (name[len-4]=='.' || name[len-4]=='.'))
-		{
-			int ext = (name[len-3]=='W'||name[len-3]=='w') &&
-			          (name[len-2]=='A'||name[len-2]=='a') &&
-			          (name[len-1]=='V'||name[len-1]=='e');
-			if (ext) name[len-4] = 0;
-		}
+		if (rec_is_wav_ext(name, len)) name[len - 4] = 0;
 	}
 	YMGUI_TextInput_SetText(state.rec_rn_input, name);
 	YMGUI_Obj_SetHidden(state.rec_rn_panel, 0);
@@ -1485,8 +1480,10 @@ static void rec_rn_ok(GYOBJ obj)
 			YMGUI_Obj_Invalidate(state.rec_list);
 			rec_set_hint("已重命名");
 		}
-		else if (rc == 3)
-			rec_set_hint("重命名失败：名字含非法字符");
+		else if (rc == REC_RN_ERR_NAME)
+			rec_set_hint("重命名失败：名字非法或过长");
+		else if (rc == REC_RN_ERR_INDEX)
+			rec_set_hint("重命名失败：下标无效");
 		else
 			rec_set_hint("重命名失败（卡满/已卸？）");
 	}

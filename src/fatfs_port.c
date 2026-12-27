@@ -172,7 +172,10 @@ static void build_text(void)
         }
         for (i = 0u; i < 58u && n < FS_TEXT_BYTES; i++)
         {
-            s_wtext[n++] = (uint8_t)(0x21u + ((n * 7u + i * 13u) % 94u));
+            /* 十四审 P2：先算值再递增 —— 原写法 s_wtext[n++] = ...(n * 7u...)
+             * 在同一表达式里对 n 既自增又读取，属 C 未定义行为（-Wsequence-point）。 */
+            uint8_t c = (uint8_t)(0x21u + ((n * 7u + i * 13u) % 94u));
+            s_wtext[n++] = c;
         }
         if (n < FS_TEXT_BYTES) { s_wtext[n++] = (uint8_t)'\r'; }
         if (n < FS_TEXT_BYTES) { s_wtext[n++] = (uint8_t)'\n'; }

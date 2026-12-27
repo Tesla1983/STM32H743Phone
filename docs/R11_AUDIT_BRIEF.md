@@ -7,7 +7,7 @@
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
 > R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
 > R14 归属地重试 + HTTPS 主源 ✅；R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环；
-> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后以测试工具/文档微调为主，DMA 台架重复运行假通过与 SD 恢复读回验证、未完成分支防复位及测试读写返回码判定均已闭环（2026-12-27 七/八审，见 3.7），SD 验收工具收敛为稳定模块；九审补上备份未知状态防复位与 IDMA 单扇区基线判据，十审修复 B 阶段失败分支未退出并补流程级 Mock 回归；十二审确认无新增问题、交付收敛；十三审采纳警告清单与资源历史记录建议，保持 R16 冻结**。
+> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后以测试工具/文档微调为主，DMA 台架重复运行假通过与 SD 恢复读回验证、未完成分支防复位及测试读写返回码判定均已闭环（2026-12-27 七/八审，见 3.7），SD 验收工具收敛为稳定模块；九审补上备份未知状态防复位与 IDMA 单扇区基线判据，十审修复 B 阶段失败分支未退出并补流程级 Mock 回归；十三审采纳警告清单与资源历史记录建议；十四审修复录音重命名协议/大小写/长度边界与 FatFs 自检 UB，保持 R16 冻结（维护构建更新）**。
 > 运行状态及动态资源数据来自板上实测，固件尺寸与哈希来自构建记录（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
@@ -16,10 +16,10 @@
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
 | 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、`058d3b4`（R15 审计评估与修复）、`05c90a2`（R16 固件基线）、`b73e3bc`（交付文档冻结，tag `r16-freeze`） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `9a39bf84a723e24d8cf79a6a067ba2bc95dacfd1f82b1358fdf95180a1c2bcb1`（1,736,968 B，FLASH 82.83%，heap0 37,112 B；2026-12-27 八审后维护构建，见 3.7） |
-| STM32 ELF | sha256 `12606d693e95666bf57bfb80197eb5e616e076a3171a848a91f33482de3cd0c7`（1,902,736 B） |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `74191ec490e88dad6f075a407c53e94d9752a30ea362b40ed6c40f6df9ea35dd`（1,737,088 B，FLASH 82.83%，heap0 37,112 B；2026-12-27 十四审后维护构建，见 3.7） |
+| STM32 ELF | sha256 `150a907995abd6c1a72f3f2c50940660af94213be4e2b640779a204d68a0e63a`（1,902,704 B） |
 | ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,984 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
-| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301）；2026-12-27 SD 恢复读回返回码固件重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`，`g_sd_restore_read_rc=0xFFFFFFFF` 未执行哨兵），`sd_check` 单轮/`--repeat 2`、`sd_dma_check` `--repeat 1`/`--hs --repeat 1` 全 PASS（见 3.7）；2026-12-27 八审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），上述四组回归全 PASS 且 B/C 阶段写读返回码分别可见 |
+| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301）；2026-12-27 SD 恢复读回返回码固件重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`，`g_sd_restore_read_rc=0xFFFFFFFF` 未执行哨兵），`sd_check` 单轮/`--repeat 2`、`sd_dma_check` `--repeat 1`/`--hs --repeat 1` 全 PASS（见 3.7）；2026-12-27 八审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），上述四组回归全 PASS 且 B/C 阶段写读返回码分别可见；2026-12-27 十四审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），`g_rec_scan_n=12/12`、`fs_check`、`sd_check`、`sd_dma_check --hs`、`wav_play_check` 均 PASS |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）、`51926657450`（058d3b4 / R15）、`51937938392`（05c90a2 / R16，Run #118）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
@@ -209,8 +209,8 @@
 
 | 项 | 值 |
 |---|---|
-| STM32 bin | `9a39bf84a723e24d8cf79a6a067ba2bc95dacfd1f82b1358fdf95180a1c2bcb1`（1,736,968 B，FLASH 82.83%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +136 B：+88 B 为 DMA 诊断台架每轮重置，+32 B 为 SD 恢复读回返回码 `g_sd_restore_read_rc`，+16 B 为 8 扇区轮询写返回码并入 `g_sd_write_rc` 高 8 位，业务功能未变） |
-| STM32 ELF | `12606d693e95666bf57bfb80197eb5e616e076a3171a848a91f33482de3cd0c7`（1,902,736 B） |
+| STM32 bin | `74191ec490e88dad6f075a407c53e94d9752a30ea362b40ed6c40f6df9ea35dd`（1,737,088 B，FLASH 82.83%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +256 B：+88 B DMA 台架每轮重置 +32 B `g_sd_restore_read_rc` +16 B 8 扇区写 rc 并入 +120 B 录音重命名协议/名称规则/FatFs UB 修复） |
+| STM32 ELF | `150a907995abd6c1a72f3f2c50940660af94213be4e2b640779a204d68a0e63a`（1,902,704 B） |
 | ESP32 bin | `261868ff142e9ecbac56d84c897d53b6f49032bf9f84d4ceebb2d50bd2ea5baf`（1,401,984 B，66.85%；本地 `sdkconfig.defaults.local` 真实凭据构建，含构建时间，仅记录板上实测值，不作 CI 复现基线；CI 用占位凭据仅验编译/预算） |
 | 构建环境 | Arm GNU Toolchain 14.3.Rel1 (14.3.1)、ESP-IDF v6.1 (`E:\esp\.espressif\v6.1\esp-idf`)、probe-rs 0.29.1、CMake/Ninja；烧录 `probe-rs download`+`reset`（STM32）、`tools/flash.sh COM7`（ESP32） |
 
@@ -309,6 +309,15 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 - **P3 GitHub Actions Node.js 24 迁移评估：采用「评估并记录，暂不迁移」**。`actions/checkout@v4`/`cache@v4`/`upload-artifact@v4` 均为 Node 20 运行时，与弃用告警一致；迁移列为独立 CI 专项提交，避免影响冻结验收。
 - **P3 维护资源基线历史记录：采用**。`docs/SIZE_BUDGET.md` §1.1 新增 STM32/ESP32 基线历史表（R16 冻结 1,736,832 B → 1,736,920 → 1,736,952 → 1,736,968 B，heap0 恒 37,112 B）。
 验证：全量干净重建后 `check_firmware_hash` 2/2、`check_size_budget` PASS，固件哈希 `9a39bf84…` / `12606d69…` 未变；SD 验收模块保持收敛，不启动 R17，`r16-freeze` 仍指 `b73e3bc`。
+
+2026-12-27 十四审 P2（录音文件管理 + FatFs UB，四项均属实；`-Wrestrict` 修正亦属实）：
+- **P2-1 返回码冲突**：`BoardRec_Rename()` 原返回正数 1/2/3 表示失败，而 `audio_rec.h`/`phone_shell_board.h` 注释与 `files.c:rec_rn_ok()` 均按「成功返回新下标 >=0、失败 <0」判定，`else if (rc == 3)` 永不可达。修：错误码统一为 `REC_RN_ERR_RENAME=-1` / `REC_RN_ERR_INDEX=-2` / `REC_RN_ERR_NAME=-3`，`rec_rn_ok()` 按负码细分提示。
+- **P2-2 扩展名大小写拼写**：`audio_rec.c` 与 `files.c` 两处把 `.WAV` 末位小写 `v` 误写成 `e`，且点号条件重复。修：统一走 `src/rec_name.h:rec_is_wav_ext()`（大小写不敏感、单一点号判断），`test.WAV`/`test.wav`/`test.Wav` 均识别、无后缀自动补 `.WAV`，不再出现 `test.wav.WAV`。
+- **P2-3 路径缓冲截断 / 超长文件名**：`REC_DIR="/YMGUI/RECORD"` + `/` + 用户最多 31 字符 + `.WAV` 可截断 `full[48]` 并丢后缀；`rec_list_entry_t` 的 `name[32]`/`path[48]` 也无法容纳 FatFs 长文件名。修：明确 `REC_NAME_MAX=32`（含 `\0`，文件名最多 31 字符含 `.WAV`）、`REC_PATH_MAX=48`；`rec_sanitize_name()` 超长直接拒绝（不静默截断）；`rec_list_build()` 用 `rec_path_fits(fi.fname)` 过滤卡上超长文件名（不把截断路径交给 `f_open`/`f_rename`）；`BoardRec_Share()` 补 `snprintf` 长度检查；零新增 RAM。
+- **P2-4 FatFs 自检 UB**：`src/fatfs_port.c:175` `s_wtext[n++] = …(n * 7u…)` 同一表达式对 `n` 自增又读取（-Wsequence-point）。修：先算 `uint8_t c` 再 `s_wtext[n++] = c`，干净重建该告警消失。
+- **`-Wrestrict` 口径修正**：核实 `UsSvcJob` 中 `name[16]` 与 `hdr[US_HDR_MAX]` 为独立成员，`us_make_hdr(j->hdr, …, j->name, …)` 未见实际重叠；`docs/CI_REPRODUCIBILITY.md` §7 改标「待确认，保守告警，不重写存储事务」。
+- **宿主 C 单测**：新增 `src/rec_name.h` 由固件与 UI 共用，`host_check/rec_name_host_test.c` 直接包含该头文件，由 `host_check/ci_check_host.sh` 编译运行，覆盖大小写、非法字符、31/32 字符边界、路径容量与负错误码 5 组断言；`build_host.sh` 补 `-I src`。
+验证：宿主 `rec_name_host_test: OK`、`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `74191ec4…` 1,737,088 B（82.83%，+120 B）/ ELF `150a9079…` 1,902,704 B，heap0 37,112 B（余 248 B）、SRAM2 105,680 B 不变，`check_size_budget` PASS；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`，录音扫描 `g_rec_scan_entries=12 / wav=12 / n=12 / bad=0`，板上 `fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS（`tools/files_check.py` 因本机 Python 缺 `PIL` 未跑，如实记录）。⚠ 未做真实 UI 手工输入超长/非法文件名及板级 `f_rename` 失败注入，该路径由宿主 C 单测与正文字节核对保证。`r16-freeze` 仍指 `b73e3bc`（未移动），本次维护构建哈希已更新至 `ci/firmware_reference.sha256`，不启动 R17。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 

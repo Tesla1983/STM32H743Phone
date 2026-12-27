@@ -125,13 +125,14 @@ python tools/verify_board_image.py .ci_artifact_ci/ymgui-h743.bin
 ## 7. 编译与 CI 警告清单（2026-12-27 建立，独立于固件交付提交）
 
 采集命令：`cmake --build build --target ymgui-bin --clean-first`（Arm GNU Toolchain 14.3.Rel1）。
-全量重建共 **115 行警告、约 27 个唯一位置**，固件哈希 `9a39bf84…` / `12606d69…` 逐字节不变，
+全量重建共 **115 行警告、约 27 个唯一位置**（十四审已消除其中 1 处 `-Wsequence-point` UB），固件哈希 `9a39bf84…` / `12606d69…` 逐字节不变，
 全部为非阻断警告；按审计建议**另立清单**，不与 SD 验收或文档收敛提交混合，
 仅在确认影响实际功能/内存安全/未来构建兼容性时单独修复。
 
 | 类别 | 位置（唯一处数） | 说明与处置建议 |
 |---|---|---|
-| **未定义行为 / 内存安全（需优先单独评估）** | `src/fatfs_port.c:175`（-Wsequence-point）；`src/user_store.c:292`（-Wrestrict） | 前者 `s_wtext[n++] = …(n*7u…)` 同一表达式对 `n` 自增又读取，属 C 未定义行为；后者 `snprintf` 参数 4 可能与目标 `s_svc_jobs` 重叠。建议下个固件基线单独修并做板上回归，不动 R16 冻结基线 |
+| **未定义行为（十四审已修）** | `src/fatfs_port.c:175`（-Wsequence-point） | 原 `s_wtext[n++] = …(n*7u…)` 同一表达式对 `n` 自增又读取，属 C UB；已拆成「先算 `c`、再 `s_wtext[n++] = c`」，干净重建告警消失 |
+| **待确认，非已证实重叠** | `src/user_store.c:292`（-Wrestrict） | 审计核查调用点：`UsSvcJob` 中 `name[16]` 与 `hdr[US_HDR_MAX]` 是独立成员，实参 `j->hdr` 与 `j->name` 不重叠；GCC 对聚合对象 `s_svc_jobs` 的别名分析偏保守，保留记录但**不为此重写存储事务** |
 | 格式截断（`-Wformat-truncation=`） | `src/audio_rec.c:310/355/356/510/1202`、`src/uart_link.c:1803/1807`、`third_party/YMGUI/project_Demo/phone_shell/apps/music.c:614` | 需核对目标缓冲长度与业务上界；当前未观察到越界，暂不动第三方代码 |
 | 注释 / pragma | `third_party/YMGUI/YMGUI/CONFIG/YMGUI_PubDefine.h:34`（72 次）、`phone_shell_board.h:67`（16 次）、`apps/notes.c:2`、`third_party/SYSTEM/usart/usart.c:34` | 纯注释或 `#pragma import`，无运行影响，不建议为此改第三方代码 |
 | 未使用函数 / 变量 | `phone_shell.c:313/342/2366`、`phone_selftest.inc:78`、`src/stack_wm.c:43`、`src/user_store.c:2304`、`YMGUI_Grid.c:131`、`YMGUI_DrawArc.c:324`、`ime_symbols.h:7` | 清理前需确认非 SWD 诊断/宿主自检依赖 |

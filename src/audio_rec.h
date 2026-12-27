@@ -22,9 +22,9 @@
  *   不是 48 000 —— WAV 头里据实写 48828，播放端才会用对速率（否则音调会偏 1.7%）。 */
 
 #include <stdint.h>
+#include "rec_name.h"              /* REC_DIR / REC_NAME_MAX / REC_PATH_MAX / 错误码 / 名称收敛 */
 
 #define REC_RATE_HZ   48828u    /* I2S 实际采样率（MCLK 12.5 MHz ÷ 256）*/
-#define REC_DIR       "/YMGUI/RECORD"
 
 /* ---- 诊断量（全部非 static，SWD 直读；tools/rec_check.py 靠它们判成败）---- */
 extern volatile uint32_t g_rec_state;      /* 0=空闲 1=录音中 2=收尾中 */

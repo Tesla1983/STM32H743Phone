@@ -165,8 +165,8 @@ static uint8_t  s_opened   = 0u;
 #define REC_LIST_MAX 64
 typedef struct
 {
-	char     name[32];      /* 含扩展名的文件名（REC_0001.WAV 或重命名后的名字）*/
-	char     path[48];
+	char     name[REC_NAME_MAX];  /* 含扩展名的文件名（REC_0001.WAV 或重命名后的名字）*/
+	char     path[REC_PATH_MAX];
 	uint32_t size;          /* 文件总字节 */
 	uint32_t dur_ms;        /* 时长（按 WAV 头 data 区折算；损坏/无效 = 0）*/
 	uint16_t fdate;         /* FATFs fdate（年/月/日，详见 rec_date_text）*/
@@ -337,6 +337,10 @@ static int rec_list_build(void)
 				if (!is_wav) { continue; }
 			}
 		}
+		/* 十四审 P2：卡上由电脑复制进来的超长文件名无法完整装入
+		 * name[REC_NAME_MAX]/path[REC_PATH_MAX]，明确标记为不支持，
+		 * 绝不把被 snprintf 截断的路径交给 f_open/f_rename。 */
+		if (!rec_path_fits(fi.fname)) { continue; }
 		n_wav++;
 
 		/* ★ 补丁27：表满时的处理。
@@ -1159,54 +1163,27 @@ int BoardRec_Delete(int i, int* next_valid)
     return 0;
 }
 
-/* 把新文件名收敛成合法的 FAT 文件名：去路径分隔符、限长、强制 .WAV 后缀。
- * 返回 0 = 收敛成功（dst 已填好）；-1 = 输入不可用。 */
-static int rec_sanitize_name(const char* src, char* dst, int n)
-{
-    int k = 0;
-    if (src == NULL || src[0] == 0) { return -1; }
-    /* 复制可见字符、丢掉 \ / : * ? " < > | 等 FAT 非法字符 */
-    for (const char* p = src; *p != 0 && k < n - 6; ++p)
-    {
-        char c = *p;
-        if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
-            c == '"' || c == '<' || c == '>' || c == '|') { continue; }
-        dst[k++] = c;
-    }
-    dst[k] = 0;
-    if (k == 0) { return -1; }
-    /* 强制 .WAV 后缀（不区分已有扩展名的大小写，缺就补）*/
-    {
-        int len = k;
-        int has_ext = (len >= 4) &&
-            (dst[len - 4] == '.' || dst[len - 4] == '.') &&
-            ((dst[len - 3] == 'W' || dst[len - 3] == 'w') &&
-             (dst[len - 2] == 'A' || dst[len - 2] == 'a') &&
-             (dst[len - 1] == 'V' || dst[len - 1] == 'e'));
-        if (!has_ext)
-        {
-            if (k + 4 >= n) { dst[k - 1] = 0; }   /* 太长就先砍一字符腾位置 */
-            (void)snprintf(dst + k, (size_t)(n - k), ".WAV");
-        }
-    }
-    return 0;
-}
-
+/* 十四审 P2：名称收敛统一走 src/rec_name.h（与宿主单测同一份实现），
+ * 错误码统一负数，成功返回新下标（>=0），与 audio_rec.h 注释一致。 */
 int BoardRec_Rename(int i, const char* newname)
 {
-    char dst[48];
-    if (i < 0 || i >= s_rec_list_n) { return 2; }   /* 下标非法 */
-    if (rec_sanitize_name(newname, dst, (int)sizeof(dst)) != 0) { return 3; }
+    char dst[REC_NAME_MAX];
+    if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
+    if (rec_sanitize_name(newname, dst, (int)sizeof(dst), NULL) != 0)
     {
-        char full[48];
-        (void)snprintf(full, sizeof(full), "%s/%s", REC_DIR, dst);
-        if (f_rename(s_rec_list[i].path, full) != FR_OK) { return 1; }  /* 重命名失败 */
+        return REC_RN_ERR_NAME;                      /* 非法名或超长，直接拒绝不截断 */
+    }
+    {
+        char full[REC_PATH_MAX];
+        int n = snprintf(full, sizeof(full), "%s/%s", REC_DIR, dst);
+        if (n < 0 || (size_t)n >= sizeof(full)) { return REC_RN_ERR_NAME; }
+        if (f_rename(s_rec_list[i].path, full) != FR_OK) { return REC_RN_ERR_RENAME; }
     }
     (void)rec_list_build();                          /* 重建列表（位置可能变）*/
     /* 重建后找回新名字的下标，方便 UI 续选 */
     for (int k = 0; k < s_rec_list_n; ++k)
     {
-        if (strncmp(s_rec_list[k].name, dst, (size_t)sizeof(dst)) == 0)
+        if (strcmp(s_rec_list[k].name, dst) == 0)
         {
             s_rec_play_idx = (s_rec_play_idx == i) ? k : s_rec_play_idx;
             return k;                                /* 返回新下标 */
@@ -1220,7 +1197,7 @@ int BoardRec_Rename(int i, const char* newname)
 int BoardRec_Share(int i)
 {
     static const char* SHARE_DIR = "/YMGUI/SHARE";
-    char dst[48];
+    char dst[REC_PATH_MAX];
     FIL  sf, df;
     UINT br = 0u, bw = 0u;
     uint8_t buf[512];
@@ -1228,7 +1205,10 @@ int BoardRec_Share(int i)
 
     if (i < 0 || i >= s_rec_list_n) { return 2; }
     (void)f_mkdir(SHARE_DIR);
-    (void)snprintf(dst, sizeof(dst), "%s/%s", SHARE_DIR, s_rec_list[i].name);
+    {
+        int n = snprintf(dst, sizeof(dst), "%s/%s", SHARE_DIR, s_rec_list[i].name);
+        if (n < 0 || (size_t)n >= sizeof(dst)) { return 2; }
+    }
     if (f_open(&sf, s_rec_list[i].path, FA_READ) != FR_OK) { return 1; }
     if (f_open(&df, dst, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
     {

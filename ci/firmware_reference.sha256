@@ -2620,5 +2620,18 @@
 #     sd_dma_check.py 快照 B 阶段 w/rc 避免被 --hs 覆盖；sd_safety_host_test 33→43 项。
 #   资源：FLASH 1,736,968 B（82.83%，+16 B）；heap0 37,112 B、SRAM2 105,680 B 均不变。
 #   r16-freeze 标签仍指向 b73e3bc，未移动。
-9a39bf84a723e24d8cf79a6a067ba2bc95dacfd1f82b1358fdf95180a1c2bcb1  ymgui-h743.bin
-12606d693e95666bf57bfb80197eb5e616e076a3171a848a91f33482de3cd0c7  ymgui-h743.elf
+#
+# 【2026-12-27 九次更新：录音重命名协议/扩展名/长度边界 + FatFs 自检 UB 修复（规则 a）】
+#   src/rec_name.h（新增）：REC_NAME_MAX=32 / REC_PATH_MAX=48 / REC_DIR /
+#     负错误码 REC_RN_ERR_* / rec_is_wav_ext / rec_sanitize_name / rec_path_fits，
+#     供 src/audio_rec.c 与 phone_shell/apps/files.c 共用，并由
+#     host_check/rec_name_host_test.c 直接包含做宿主 C 单测。
+#   src/audio_rec.c：BoardRec_Rename 返回负数错误码（与头文件约定一致），
+#     rec_list_build 拒绝超长文件名（不截断路径）；BoardRec_Share 加长度检查。
+#   files.c：rec_rn_ok 按 rc>=0 成功 + 负数细分失败；rec_rn_open 用统一
+#     rec_is_wav_ext（修复 .wav 小写 v 误写成 e 及重复点号条件）。
+#   src/fatfs_port.c：build_text() 拆开 n++ 与 n 读取，消除 -Wsequence-point UB。
+#   资源：FLASH 1,737,088 B（82.83%，+120 B）；heap0 37,112 B、SRAM2 105,680 B 均不变。
+#   r16-freeze 标签仍指向 b73e3bc，未移动。
+74191ec490e88dad6f075a407c53e94d9752a30ea362b40ed6c40f6df9ea35dd  ymgui-h743.bin
+150a907995abd6c1a72f3f2c50940660af94213be4e2b640779a204d68a0e63a  ymgui-h743.elf

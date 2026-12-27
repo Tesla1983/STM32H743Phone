@@ -16,6 +16,21 @@ H=host_check
 
 bash "$H/build_host.sh" >/dev/null
 
+# ---- 0. 录音文件名/路径规则 C 单测（直接包含固件与 UI 共用的 src/rec_name.h）----
+if [ -x /c/mingw64/bin/gcc ]; then RN_CC=/c/mingw64/bin/gcc; else RN_CC=gcc; fi
+"$RN_CC" -std=gnu99 -O1 -Wall -Wextra -I"$ROOT/src" \
+    -o "$H/build/rec_name_host_test.exe" "$H/rec_name_host_test.c"
+set +e
+RN_OUT=$("$H/build/rec_name_host_test.exe" 2>&1)
+RN_RC=$?
+set -e
+echo "$RN_OUT"
+if [ "$RN_RC" -ne 0 ] || ! echo "$RN_OUT" | grep -q "rec_name_host_test: OK"; then
+  echo "FAIL: rec_name_host_test rc=$RN_RC"
+  exit 1
+fi
+echo "OK: rec_name_host_test 0 失败 (rc=0)"
+
 # ---- 1. 界面逻辑自检 ----
 set +e
 SELF_OUT=$("$H/build/phone_host.exe" --selftest 2>&1)

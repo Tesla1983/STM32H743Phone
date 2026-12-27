@@ -29,7 +29,7 @@ mkdir -p "$B"
 
 INC="-I$Y/CONFIG -I$Y/DEBUG -I$Y/COMMON/GEOM -I$Y/COMMON/MATH -I$Y/OPOBJ -I$Y/CORE"
 INC="$INC -I$Y/GUI -I$Y/ANIM -I$Y/WIDGET -I$Y/STATE -I$Y/PLUGIN -I$Y/HAL"
-INC="$INC -I$R/SDL_LCD -I$P -I$H"
+INC="$INC -I$R/SDL_LCD -I$P -I$H -I$ROOT/src"
 
 # 库源码 GLOB（与官方 ymgui_app.cmake 同口径），排除板级改写过的 YMGUI_Mem.c
 LIB=$(ls $Y/CONFIG/*.c $Y/DEBUG/*.c $Y/COMMON/GEOM/*.c $Y/COMMON/MATH/*.c \
