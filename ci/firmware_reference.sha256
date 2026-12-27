@@ -2678,5 +2678,20 @@
 #   资源：FLASH 1,737,872 B（82.87%，+232 B）；heap0 37,112 B（余 248 B）不变；
 #     SRAM2 105,728 B（80.66%，+16 B：busy/done 两计数与对齐）。
 #   r16-freeze 标签仍指向 b73e3bc，未移动。
-adbca8322e8b6833cb70b23021ef044e3d880c95f1d9b4549e1d3156e7a11888  ymgui-h743.bin
-b9a832d08921f701067280ff7b1037efbbbeaaf4c86f4ec83a9527fbdce7b60a  ymgui-h743.elf
+# (历史 2026-12-28 十七审) adbca8322e8b6833cb70b23021ef044e3d880c95f1d9b4549e1d3156e7a11888  ymgui-h743.bin
+# (历史 2026-12-28 十七审) b9a832d08921f701067280ff7b1037efbbbeaaf4c86f4ec83a9527fbdce7b60a  ymgui-h743.elf
+#
+# 【2026-12-28 十三次更新：钩子保护补录音准备态 + 播放身份改完整路径 + 临时名 f_stat 查重（审计十八审）】
+#   src/wav_play.c/.h：新增 wav_play_current_path() 返回当前曲目完整路径（起播 path）。
+#   src/rec_name.h：新增 rec_rename_hook_guard()（录音/准备/收尾 -> -95，播放/暂停 -> -94）；
+#     rec_resolve_play_index 身份键改完整路径语义。
+#   src/audio_rec.c：rec_rename_selftest 纳入 g_rec_pending（audio_rec_start 返回
+#     REC_AGAIN 等放音淡出/ES8311 ADC 隔拍重试时 state 仍 0）；rec_list_build 播放下标
+#     用 wav_play_current_path 完整路径匹配（跨目录同名 basename 不再误认）；临时名
+#     REC_RNT.WAV 冲突改用 f_stat 查询（列表 64 条上限之外也能查到）。
+#   host_check/rec_name_host_test.c：新增跨目录同名路径断言与钩子保护 6 项断言。
+#   tools/rec_rename_check.py：-95 文案补"准备"态。
+#   资源：FLASH 1,738,000 B（82.87%，+128 B）；heap0 37,112 B（余 248 B）不变；
+#     SRAM2 105,728 B（80.66%）不变。r16-freeze 仍指向 b73e3bc，未移动。
+65890cb7bdbd565b9bd5cb7adb6e0b5d735e22f749390f8238f5c266b2a5b0a4  ymgui-h743.bin
+31ceba5e38250337dd5049d94a74090206690b15dd823793412a2b1a70f288b9  ymgui-h743.elf

@@ -70,6 +70,14 @@ int      wav_play_seek_ms(uint32_t ms);
  */
 int      wav_play_current_name(char *out, int n);
 
+/**
+ * @brief  当前（在播/暂停）曲目的**完整路径**（起播时传入的 path）
+ * @return 0 = 有当前曲目；<0 = 没有（停止/从未起播），此时 out 置空串。
+ * 十八审 P3：跨目录同名文件（/YMGUI/MUSIC/REC_0001.WAV 与 /YMGUI/RECORD/REC_0001.WAV）
+ *           basename 相同但不是同一文件，身份匹配必须用完整路径。
+ */
+int      wav_play_current_path(char *out, int n);
+
 /* ---- SWD 可读诊断量 ---- */
 extern volatile int32_t  g_wav_rc;       /* 0=OK；<0 = 失败（取值表见 wav_play_start 注释）*/
 extern volatile uint32_t g_wav_state;    /* 0 停 / 1 播 */

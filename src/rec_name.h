@@ -129,28 +129,44 @@ static inline int rec_refresh_status_from_scan(int scan_rc)
     return (scan_rc < 0) ? -1 : 0;
 }
 
+/* 板测钩子运行状态检查（十八审 P2，纯函数，宿主单测可覆盖）：
+ *   rec_state   = (g_rec_state != 0)            正在录音/收尾
+ *   rec_pending = (g_rec_pending != 0)          录音准备中（等放音淡出/ES8311 ADC 隔拍重试）
+ *   wav_playing = (wav_play_busy || paused)     正在播放/暂停
+ * 返回 0 = 允许执行；-95 = 录音/准备/收尾中；-94 = 播放/暂停中。
+ * ⚠ 原实现只查 rec_state 与 wav_playing —— audio_rec_start() 返回 REC_AGAIN 期间
+ *   g_rec_state 仍为 0 且播放可能已停，两条件全部放行，钩子会改卡上文件。 */
+static inline int rec_rename_hook_guard(int rec_state, int rec_pending, int wav_playing)
+{
+    if (rec_state != 0 || rec_pending != 0) { return -95; }
+    if (wav_playing != 0)                  { return -94; }
+    return 0;
+}
+
 /* 刷新/扫描后播放下标定位（十七审 P3，纯函数，宿主单测可覆盖）：
  *   - renaming_play=1：正在播的文件本身被重命名 ⇒ 取新下标 new_index（越界则 -1）；
- *   - 否则按"在播文件名" cur_name 在 names[0..n-1] 里查找，找不到 -1；
- *   - 无播放（cur_name 为空/NULL）或列表为空 ⇒ -1。
+ *   - 否则按身份键 cur_key 在 keys[0..n-1] 里查找，找不到 -1；
+ *   - 无播放（cur_key 为空/NULL）或列表为空 ⇒ -1。
  * 目的：目录重排（重命名/删除/新增）或扫描失败恢复后数组下标不再是稳定身份，
- *       播放卡片不能靠旧下标保持高亮。 */
+ *       播放卡片不能靠旧下标保持高亮。
+ * 十八审 P3：身份键必须是**完整路径**（wav_play_current_path()），不能只用文件名 ——
+ *       音乐 /YMGUI/MUSIC/REC_0001.WAV 与录音 /YMGUI/RECORD/REC_0001.WAV basename 相同。 */
 static inline int rec_resolve_play_index(int renaming_play, int new_index,
-                                         const char* cur_name,
-                                         const char* const* names, int n)
+                                         const char* cur_key,
+                                         const char* const* keys, int n)
 {
     int k;
     if (renaming_play)
     {
         return (new_index >= 0 && new_index < n) ? new_index : -1;
     }
-    if (cur_name == NULL || cur_name[0] == 0 || names == NULL || n <= 0)
+    if (cur_key == NULL || cur_key[0] == 0 || keys == NULL || n <= 0)
     {
         return -1;
     }
     for (k = 0; k < n; ++k)
     {
-        if (names[k] != NULL && strcmp(names[k], cur_name) == 0) { return k; }
+        if (keys[k] != NULL && strcmp(keys[k], cur_key) == 0) { return k; }
     }
     return -1;
 }

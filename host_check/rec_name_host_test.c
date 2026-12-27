@@ -6,8 +6,10 @@
  * 十五审 P3：修正 31 字节带扩展名边界；新增 rec_rename_flow() 流程 Mock，
  *   模拟 f_rename 失败 / 列表刷新失败 / 刷新无匹配 / 非法名不调回调，
  *   以及 UI 提示映射 rec_rename_result_hint() 全分支。
- * 十七审 P3：新增 rec_resolve_play_index() 播放下标重定位测试（按在播文件名
+ * 十七审 P3：新增 rec_resolve_play_index() 播放下标重定位测试（按身份键
  *   匹配/重排后换下标/找不到/无播放/正在播的文件本身被改名取新下标）。
+ * 十八审 P2/P3：新增 rec_rename_hook_guard() 录音准备态（g_rec_pending）拒绝断言；
+ *   播放下标按**完整路径**匹配（跨目录同名文件不得误认）。
  * 由 host_check/ci_check_host.sh 编译并运行（无需开发板/FatFs/HAL）。
  * =========================================================================== */
 #include <stdio.h>
@@ -301,7 +303,27 @@ int main(void)
               "play idx renaming out of range -> -1");
         CHECK(rec_resolve_play_index(1, -1, NULL, NULL, 0) == -1,
               "play idx renaming invalid -> -1");
+
+        /* 十八审 P3：身份键须为完整路径 —— 跨目录同名 basename 不得误认 */
+        {
+            const char* rec_paths[] = {"/YMGUI/RECORD/REC_0001.WAV",
+                                       "/YMGUI/RECORD/REC_0002.WAV"};
+            CHECK(rec_resolve_play_index(0, -1, "/YMGUI/RECORD/REC_0002.WAV",
+                                         rec_paths, 2) == 1,
+                  "play idx full path match");
+            CHECK(rec_resolve_play_index(0, -1, "/YMGUI/MUSIC/REC_0001.WAV",
+                                         rec_paths, 2) == -1,
+                  "play idx music same basename not matched");
+        }
     }
+
+    /* 9. 十八审 P2：板测钩子运行状态检查（含 g_rec_pending 录音准备态） */
+    CHECK(rec_rename_hook_guard(0, 0, 0) == 0, "hook guard idle -> allow");
+    CHECK(rec_rename_hook_guard(1, 0, 0) == -95, "hook guard recording -> -95");
+    CHECK(rec_rename_hook_guard(0, 1, 0) == -95, "hook guard pending (REC_AGAIN) -> -95");
+    CHECK(rec_rename_hook_guard(0, 0, 1) == -94, "hook guard playing -> -94");
+    CHECK(rec_rename_hook_guard(2, 0, 0) == -95, "hook guard stopping -> -95");
+    CHECK(rec_rename_hook_guard(0, 1, 1) == -95, "hook guard pending+playing -> -95");
 
     if (fails == 0) { printf("rec_name_host_test: OK\n"); return 0; }
     printf("rec_name_host_test: %d failed\n", fails);

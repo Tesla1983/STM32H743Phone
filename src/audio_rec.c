@@ -447,19 +447,21 @@ static int rec_list_build(void)
 	s_rec_list_n = n;
 	g_rec_scan_n = (uint32_t)n;
 
-	/* 十七审 P3：扫描成功 ⇒ 按**在播文件名**重新定位播放下标。
+	/* 十七审 P3 / 十八审 P3：扫描成功 ⇒ 按**在播完整路径**重新定位播放下标。
 	 *   目录重排（重命名别的录音/删除/新增）或扫描失败恢复后，数组下标不再是
 	 *   稳定身份；这里统一用 rec_resolve_play_index（宿主单测覆盖）重算，
-	 *   无播放会话则清 -1。正在播的文件本身被改名的情况由 renaming 调用方修正。 */
+	 *   无播放会话则清 -1。正在播的文件本身被改名的情况由 renaming 调用方修正。
+	 *   ⚠ 必须用完整路径（wav_play_current_path）而非 basename：音乐
+	 *     /YMGUI/MUSIC/REC_0001.WAV 与录音 /YMGUI/RECORD/REC_0001.WAV 同名但不同文件。 */
 	{
-		char cur[REC_NAME_MAX];
-		const char* names[REC_LIST_MAX];
+		char cur[REC_PATH_MAX];
+		const char* paths[REC_LIST_MAX];
 		int k;
-		for (k = 0; k < n; ++k) { names[k] = s_rec_list[k].name; }
+		for (k = 0; k < n; ++k) { paths[k] = s_rec_list[k].path; }
 		if ((wav_play_busy() || wav_play_paused()) &&
-		    wav_play_current_name(cur, (int)sizeof(cur)) == 0)
+		    wav_play_current_path(cur, (int)sizeof(cur)) == 0)
 		{
-			s_rec_play_idx = rec_resolve_play_index(0, -1, cur, names, n);
+			s_rec_play_idx = rec_resolve_play_index(0, -1, cur, paths, n);
 		}
 		else
 		{
@@ -1303,27 +1305,32 @@ static void rec_rename_selftest(void)
 {
     static const char* TMP_NAME = "REC_RNT.WAV";
     char orig[REC_NAME_MAX];
-    int rc, k;
+    int rc, g;
 
     g_rec_rn_step = 1u;                  /* 1 = 执行中；2 = 已结束（无论成败） */
     g_rec_rn_rc1 = -99;
     g_rec_rn_rc2 = -99;
     g_rec_rn_refound = 0u;
 
-    /* 十七审 P2：钩子会**真实改卡上文件** —— 先查运行状态，绝不干扰录音/播放
-     * 会话；临时目标名已存在也直接拒绝（不依赖 f_rename 返回 FR_EXIST 兜底）。
-     * 拒绝码（g_rec_rn_rc1）：-95 正在录音/收尾、-94 正在播放/暂停、
-     *   -93 临时名已被其他录音占用、-96 上次未还原、-97 列表为空、-98 扫描失败。 */
-    if (g_rec_state != 0u)                     { g_rec_rn_rc1 = -95; goto done; }
-    if (wav_play_busy() || wav_play_paused())  { g_rec_rn_rc1 = -94; goto done; }
+    /* 十七审 P2 / 十八审 P2：钩子会**真实改卡上文件** —— 先查运行状态，绝不干扰
+     * 录音/播放会话；临时目标名用 f_stat 直接查（目录 >64 条、旧名不在列表也能查到）。
+     * 拒绝码（g_rec_rn_rc1）：-95 录音/准备/收尾中（含 g_rec_pending 准备态）、
+     *   -94 正在播放/暂停、-93 临时名已存在、-96 上次未还原、-97 列表为空、-98 扫描失败。 */
+    g = rec_rename_hook_guard((g_rec_state != 0u) ? 1 : 0,
+                              (g_rec_pending != 0u) ? 1 : 0,
+                              (wav_play_busy() || wav_play_paused()) ? 1 : 0);
+    if (g != 0) { g_rec_rn_rc1 = g; goto done; }
 
     if (rec_list_build() < 0) { g_rec_rn_rc1 = -98; goto done; }  /* 扫不到列表 */
     if (s_rec_list_n <= 0)    { g_rec_rn_rc1 = -97; goto done; }
     (void)snprintf(orig, sizeof(orig), "%s", s_rec_list[0].name);
     if (strcmp(orig, TMP_NAME) == 0) { g_rec_rn_rc1 = -96; goto done; } /* 上次未还原 */
-    for (k = 1; k < s_rec_list_n; ++k)
     {
-        if (strcmp(s_rec_list[k].name, TMP_NAME) == 0) { g_rec_rn_rc1 = -93; goto done; }
+        /* 十八审 P3：临时名冲突用 FatFs 实际查询（列表只有 64 条上限，预检查会漏） */
+        char tpath[REC_PATH_MAX];
+        FILINFO fst;
+        (void)snprintf(tpath, sizeof(tpath), "%s/%s", REC_DIR, TMP_NAME);
+        if (f_stat(tpath, &fst) == FR_OK) { g_rec_rn_rc1 = -93; goto done; }
     }
 
     rc = BoardRec_Rename(0, TMP_NAME);

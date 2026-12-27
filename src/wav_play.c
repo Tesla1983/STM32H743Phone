@@ -752,6 +752,21 @@ int wav_play_current_name(char *out, int n)
     return 0;
 }
 
+int wav_play_current_path(char *out, int n)
+{
+    if (out == NULL || n <= 0)
+    {
+        return -1;
+    }
+    if (g_wav_state == 0u || s_path[0] == 0)
+    {
+        out[0] = 0;
+        return -1;
+    }
+    path_copy(out, n, s_path);
+    return 0;
+}
+
 int BoardMusic_CurrentName(char *out, int n)
 {
     return wav_play_current_name(out, n);
