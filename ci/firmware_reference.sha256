@@ -2647,5 +2647,19 @@
 #     刷新失败/无匹配、非法名不调回调、UI 提示全分支流程 Mock。
 #   资源：FLASH 1,737,176 B（82.84%，+88 B）；heap0 37,112 B、SRAM2 105,680 B 不变。
 #   r16-freeze 标签仍指向 b73e3bc，未移动。
-e9175c4a03783882897f3fbe956acb9727b4c2c21d7ea1729d3d464846c8ce79  ymgui-h743.bin
-197fef3aa7f18f1da21f5c25a923999c662479f5c5bcb153492d9a054d74e1b4  ymgui-h743.elf
+#
+# 【2026-12-27 十一次更新：录音重命名刷新返回值/目录读取错误/播放下标恢复 + 板测钩子（审计十六审）】
+#   src/audio_rec.c：rec_rename_op_refresh 原 `rec_list_build() != 0` 把正数
+#     （录音数量 n）误当失败；改用 rec_refresh_status_from_scan()（仅负值失败）。
+#     rec_list_build 区分目录 EOF 与 f_readdir 中途错误（返回 -3 / 诊断码
+#     0xFFFFFFFD，列表清空，不冒充成功）。播放下标改为重命名前记路径、刷新后
+#     按路径找回（重命名非播放项时不再错位）。新增 SWD 板测钩子
+#     g_rec_scan_req=2 → 真实往返重命名（g_rec_rn_step/rc1/rc2/refound 在 SRAM2）。
+#   tools/rec_rename_check.py（新增）：板级真实往返重命名验收。
+#   host_check/rec_name_host_test.c：补扫描返回值语义（0/1/12 成功，-1/-2/-3 失败）、
+#     中文 UTF-8 字节边界（9 汉字 27B 接受 / 10 汉字 30B 拒绝）与空目录/失败流程 Mock。
+#   资源：FLASH 1,737,640 B（82.86%，+464 B 含板测钩子）；heap0 37,112 B 不变，
+#     SRAM2 105,712 B（80.65%，+32 B 板测结果变量）。
+#   r16-freeze 标签仍指向 b73e3bc，未移动。
+7845393494b8be03ab4109265fc4f6f7c57864245fbfe2664c3235d40eefb0c4  ymgui-h743.bin
+33f37e406f47d8e355afb45153d944aa1fcd576234c130463cf534edc9311b56  ymgui-h743.elf

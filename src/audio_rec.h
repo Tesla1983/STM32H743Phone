@@ -97,7 +97,7 @@ uint32_t    BoardRec_Bytes(void);       /* 已写入的数据字节数 */
 const char* BoardRec_Name(void);        /* 落地文件名（不含目录）；无 = "" */
 const char* BoardRec_StatusText(void);  /* 可直接画的一行中文 */
 int         BoardRec_LastRc(void);
-int         BoardRec_Scan(void);        /* 扫一次 /YMGUI/RECORD，返回文件数；<0=目录打不开 */
+int         BoardRec_Scan(void);        /* 扫一次 /YMGUI/RECORD：成功返回文件数(n>=0)；<0=挂载/打开/读取失败（-1 打开 -2 挂载 -3 读取中途出错）*/
 int         BoardRec_Level(void);       /* 当前输入电平 0..100（取 L/R 采样峰值较大者）*/
 int         BoardRec_MicOk(void);       /* 1 = 本次录音采到过明显信号；0 = 一直很小 */
 uint32_t    BoardRec_PeakRaw(void);     /* 原始峰值 0..32767（排障/验收用）*/

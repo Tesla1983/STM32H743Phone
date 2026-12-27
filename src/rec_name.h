@@ -121,6 +121,13 @@ static inline const char* rec_rename_result_hint(int rc)
     return "重命名失败（卡满/已卸？）";
 }
 
+/* 刷新适配：扫描结果（成功返回录音数量 n>=0；失败返回负值）→ 回调状态码。
+ * 十六审 P1：数量 1/12 都是成功，不能写 `!= 0` 当失败；仅负值才算刷新失败。 */
+static inline int rec_refresh_status_from_scan(int scan_rc)
+{
+    return (scan_rc < 0) ? -1 : 0;
+}
+
 /* 重命名流程回调：do_rename 返回 0 成功；do_refresh 返回 0 成功并写 new_index。 */
 typedef int (*rec_rename_op_fn)(const char* old_path, const char* new_path, void* ctx);
 typedef int (*rec_refresh_op_fn)(const char* new_name, void* ctx, int* new_index);

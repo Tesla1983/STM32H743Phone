@@ -95,6 +95,17 @@ volatile uint32_t g_rec_scan_n        = 0u;    /* 最终入表（= 卡片）数�
 volatile char     g_rec_scan_name[6][20];      /* 过滤前的头 6 个目录项名字（原样）*/
 volatile uint32_t g_rec_scan_attrib[6];        /* 与上面同序的 FAT 属性（0x10=目录）*/
 
+/* 十六审：录音重命名板测钩子（g_rec_scan_req 写 2 触发一次真实往返重命名：
+ * idx0 → REC_RNT.WAV → 原名）。逐步结果放 .bss_sram2（不占 DTCM heap0），
+ * 由 tools/rec_rename_check.py 读取，验证 名称收敛→f_rename→列表刷新(正数
+ * 返回数量)→新下标 的整条业务链。 */
+#define REC_TEST_BSS __attribute__((used, section(".bss_sram2"), aligned(8)))
+REC_TEST_BSS volatile uint32_t g_rec_rn_step    = 0u;   /* 0 未完成/未跑 2 往返完成 */
+REC_TEST_BSS volatile int32_t  g_rec_rn_rc1     = -99;  /* 第一次（改临时名）返回码 */
+REC_TEST_BSS volatile int32_t  g_rec_rn_rc2     = -99;  /* 第二次（改回原名）返回码 */
+REC_TEST_BSS volatile uint32_t g_rec_rn_refound = 0u;   /* 改名后列表按新名找到的次数(0..2) */
+static void rec_rename_selftest(void);
+
 /* 前置声明：电平换算要在 audio_rec_tick() 里用（定义在文件后面的 BoardRec_Level 附近）。
  * ⚠ 为什么把电平算在**引擎**里而不是只等在 App 调 BoardRec_Level() 时才算：
  *   App 的 tick 只在 state.active 时才会问，而 SWD 钩子（g_rec_test=1）起的录音
@@ -254,6 +265,7 @@ static int rec_list_build(void)
 	int     entries = 0;
 	int     n_wav   = 0;
 	int     n_bad   = 0;
+	int     read_err = 0;
 
 	s_rec_scan_rc = 0;
 
@@ -296,7 +308,9 @@ static int rec_list_build(void)
 	g_rec_scan_rc = 0u;
 	for (;;)
 	{
-		if (f_readdir(&d, &fi) != FR_OK) { break; }
+		/* 十六审 P2：区分"正常读到目录末尾（FR_OK + 空名）"与"读取中途出错"。
+		 * 原实现两种都 break，出错仍返回已扫到的数量，会被上层当成功。 */
+		if (f_readdir(&d, &fi) != FR_OK) { read_err = 1; break; }
 		if (fi.fname[0] == 0)            { break; }
 		entries++;
 		if ((fi.fattrib & AM_DIR) != 0u) { continue; }
@@ -403,13 +417,25 @@ static int rec_list_build(void)
 		++n;
 	}
 	(void)f_closedir(&d);
-	s_rec_list_n = n;
 
 	/* 过程量落 RAM：SWD 可直接读，用于区分"没扫到"和"扫到了没显示" */
 	g_rec_scan_entries = (uint32_t)entries;
 	g_rec_scan_wav     = (uint32_t)n_wav;
 	g_rec_scan_bad     = (uint32_t)n_bad;
-	g_rec_scan_n       = (uint32_t)n;
+
+	if (read_err != 0)
+	{
+		/* 十六审 P2：目录读取中途失败必须返回负值，绝不冒充"扫描到 n 条"。
+		 * 列表清空（与挂载/打开失败同口径），诊断码 0xFFFFFFFD = 读目录中途失败。 */
+		s_rec_scan_rc = -3;
+		s_rec_list_n  = 0;
+		g_rec_scan_rc = 0xFFFFFFFDu;
+		g_rec_scan_n  = 0u;
+		return -3;
+	}
+
+	s_rec_list_n = n;
+	g_rec_scan_n = (uint32_t)n;
 	return n;
 }
 
@@ -419,8 +445,14 @@ static int rec_list_build(void)
  *   靠肉眼看屏幕分不清；按本项目铁律，分支必须**直接计数**而不是拿别的现象反推。 */
 void audio_rec_scan_poll(void)
 {
-	if (g_rec_scan_req == 0u) { return; }
+	uint32_t req = g_rec_scan_req;
+	if (req == 0u) { return; }
 	g_rec_scan_req = 0u;
+	if (req == 2u)
+	{
+		rec_rename_selftest();               /* 板测：真实重命名往返 */
+		return;
+	}
 	(void)rec_list_build();
 }
 
@@ -1171,16 +1203,42 @@ static int rec_rename_op_fatfs(const char* old_path, const char* new_path, void*
     return (f_rename(old_path, new_path) == FR_OK) ? 0 : -1;
 }
 
+/* 重命名刷新上下文：十六审 P3 —— 播放中的卡片不能靠下标保持身份
+ * （重命名 B 时若目录重排，正在播的 A 下标会变）。重建前记下正在播放的
+ * 完整路径，重建后按路径找回下标。 */
+typedef struct
+{
+    char play_path[REC_PATH_MAX];
+    int  had_play;
+} RecRenameCtx;
+
 static int rec_rename_op_refresh(const char* new_name, void* ctx, int* new_index)
 {
-    int old_i = *(const int*)ctx;
+    RecRenameCtx* c = (RecRenameCtx*)ctx;
     int k;
-    if (rec_list_build() != 0) { return -1; }        /* 刷新失败：文件已改名但列表未更新 */
+    /* 十六审 P1：rec_list_build() 成功返回**录音数量 n（>=0）**，失败才返回负数；
+     * 原判断 `!= 0` 会把"正常扫到 1/12 条"一律误报刷新失败。
+     * 适配统一走 rec_refresh_status_from_scan（宿主 C 测试覆盖其语义）。 */
+    if (rec_refresh_status_from_scan(rec_list_build()) != 0) { return -1; }
+
+    /* 十六审 P3：按路径恢复播放下标（不是按下标） */
+    if (c != NULL && c->had_play)
+    {
+        s_rec_play_idx = -1;
+        for (k = 0; k < s_rec_list_n; ++k)
+        {
+            if (strcmp(s_rec_list[k].path, c->play_path) == 0)
+            {
+                s_rec_play_idx = k;
+                break;
+            }
+        }
+    }
+
     for (k = 0; k < s_rec_list_n; ++k)
     {
         if (strcmp(s_rec_list[k].name, new_name) == 0)
         {
-            if (s_rec_play_idx == old_i) { s_rec_play_idx = k; }
             *new_index = k;
             return 0;
         }
@@ -1192,11 +1250,50 @@ int BoardRec_Rename(int i, const char* newname)
 {
     if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
     {
-        int old_i = i;
+        RecRenameCtx ctx;
+        ctx.had_play = 0;
+        ctx.play_path[0] = 0;
+        if (s_rec_play_idx >= 0 && s_rec_play_idx < s_rec_list_n)
+        {
+            int n = snprintf(ctx.play_path, sizeof(ctx.play_path), "%s",
+                             s_rec_list[s_rec_play_idx].path);
+            ctx.had_play = (n > 0 && (size_t)n < sizeof(ctx.play_path)) ? 1 : 0;
+        }
         return rec_rename_flow(s_rec_list[i].path, newname,
                                rec_rename_op_fatfs, rec_rename_op_refresh,
-                               &old_i, NULL);
+                               &ctx, NULL);
     }
+}
+
+/* 板测：对第 0 条录音做一次真实往返重命名（原名 → REC_RNT.WAV → 原名），
+ * 记录两步返回码与列表按新名找回次数（成功应为 2）。 */
+static void rec_rename_selftest(void)
+{
+    static const char* TMP_NAME = "REC_RNT.WAV";
+    char orig[REC_NAME_MAX];
+    int rc;
+
+    g_rec_rn_step = 1u;                  /* 1 = 执行中；2 = 已结束（无论成败） */
+    g_rec_rn_rc1 = -99;
+    g_rec_rn_rc2 = -99;
+    g_rec_rn_refound = 0u;
+
+    if (rec_list_build() < 0) { g_rec_rn_rc1 = -98; goto done; }  /* 扫不到列表 */
+    if (s_rec_list_n <= 0)    { g_rec_rn_rc1 = -97; goto done; }
+    (void)snprintf(orig, sizeof(orig), "%s", s_rec_list[0].name);
+    if (strcmp(orig, TMP_NAME) == 0) { g_rec_rn_rc1 = -96; goto done; } /* 上次未还原 */
+
+    rc = BoardRec_Rename(0, TMP_NAME);
+    g_rec_rn_rc1 = rc;
+    if (rc < 0) { goto done; }
+    if (strcmp(s_rec_list[rc].name, TMP_NAME) == 0) { g_rec_rn_refound++; }
+
+    rc = BoardRec_Rename(rc, orig);
+    g_rec_rn_rc2 = rc;
+    if (rc >= 0 && strcmp(s_rec_list[rc].name, orig) == 0) { g_rec_rn_refound++; }
+
+done:
+    g_rec_rn_step = 2u;
 }
 
 /* 分享：把文件**真实复制**到 /YMGUI/SHARE（用户可拔卡由电脑取走）。

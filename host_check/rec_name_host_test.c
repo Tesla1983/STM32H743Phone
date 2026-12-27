@@ -25,6 +25,8 @@ typedef struct
     int  rename_fail;
     int  refresh_fail;
     int  refresh_index;
+    int  scan_rc;         /* 模拟 rec_list_build() 返回值：成功=数量(>=0)，失败=负 */
+    int  use_scan_sem;    /* 1 = 按真实适配器语义（数量是成功）走 rec_refresh_status_from_scan */
     char got_old[64];
     char got_new[64];
     char got_name[64];
@@ -45,6 +47,11 @@ static int mock_refresh(const char* new_name, void* ctx, int* new_index)
     m->refresh_calls++;
     (void)snprintf(m->got_name, sizeof(m->got_name), "%s", new_name);
     if (m->refresh_fail) { return -1; }
+    if (m->use_scan_sem)
+    {
+        /* 模拟真实适配器：rec_list_build() 返回数量 n>=0 是成功，负值才失败 */
+        if (rec_refresh_status_from_scan(m->scan_rc) != 0) { return -1; }
+    }
     *new_index = m->refresh_index;
     return 0;
 }
@@ -107,6 +114,37 @@ int main(void)
     CHECK(rec_path_fits("1234567890123456789012345678.WAV") == 0, "32-char name rejected");
     CHECK(rec_path_fits("") == 0, "empty name rejected");
     CHECK(rec_path_fits(NULL) == 0, "NULL name rejected");
+
+    /* 4b. UTF-8 中文/混合名按**字节**计长（REC_NAME_MAX=32 字节含 '\0'）：
+     *     - 9 个中文（27 字节）+ ".wav"（4）= 31 字节：必须接受
+     *     - 9 个中文无后缀：27 + ".WAV"(4) = 31 字节：接受并补后缀
+     *     - 10 个中文（30 字节）+ 后缀 = 34 字节：拒绝，不截断 */
+    CHECK(rec_sanitize_name("\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B"
+                            "\xE4\xBA\x94\xE5\x85\xAD\xE4\xB8\x83\xE5\x85\xAB\xE4\xB9\x9D.wav",
+                            dst, (int)sizeof(dst), &too_long) == 0 &&
+          strlen(dst) == 31 && too_long == 0,
+          "9 CJK (27B) + .wav = 31B accepted");
+    CHECK(rec_sanitize_name("\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B"
+                            "\xE4\xBA\x94\xE5\x85\xAD\xE4\xB8\x83\xE5\x85\xAB\xE4\xB9\x9D",
+                            dst, (int)sizeof(dst), &too_long) == 0 &&
+          strlen(dst) == 31 && too_long == 0,
+          "9 CJK + auto .WAV = 31B accepted");
+    CHECK(rec_sanitize_name("\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B"
+                            "\xE4\xBA\x94\xE5\x85\xAD\xE4\xB8\x83\xE5\x85\xAB\xE4\xB9\x9D"
+                            "\xE5\x8D\x81.wav",
+                            dst, (int)sizeof(dst), &too_long) != 0 && too_long == 1,
+          "10 CJK + .wav = 34B rejected");
+    CHECK(rec_sanitize_name("\xE4\xBC\x9A\xE8\xAE\xAE" "a.WAV",
+                            dst, (int)sizeof(dst), &too_long) == 0 &&
+          strcmp(dst, "\xE4\xBC\x9A\xE8\xAE\xAE" "a.WAV") == 0 && too_long == 0,
+          "mixed CJK+ascii .WAV accepted");
+    CHECK(rec_path_fits("\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B"
+                        "\xE4\xBA\x94\xE5\x85\xAD\xE4\xB8\x83\xE5\x85\xAB\xE4\xB9\x9D.wav") == 1,
+          "31B CJK name path fits");
+    CHECK(rec_path_fits("\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B"
+                        "\xE4\xBA\x94\xE5\x85\xAD\xE4\xB8\x83\xE5\x85\xAB\xE4\xB9\x9D"
+                        "\xE5\x8D\x81.wav") == 0,
+          "34B CJK name path rejected");
 
     /* 5. 错误码协议 + UI 提示映射（全分支） */
     CHECK(REC_RN_ERR_RENAME < 0 && REC_RN_ERR_INDEX < 0 &&
@@ -183,6 +221,61 @@ int main(void)
                           "1234567890123456789012345678.wav",
                           mock_rename, mock_refresh, &m, NULL) == REC_RN_ERR_NAME &&
           m.rename_calls == 0 && m.refresh_calls == 0, "flow too-long no callbacks");
+
+    /* 7. 十六审 P1/P2：真实刷新适配层语义 —— 扫描返回数量 n>=0 是成功，负值才失败。
+     *    rec_refresh_status_from_scan 直接覆盖映射；再用 mock 把"扫描返回值"喂进
+     *    rec_rename_flow，覆盖 12 条/1 条/空目录/挂载失败/打开失败/读取失败。 */
+    CHECK(rec_refresh_status_from_scan(0) == 0, "scan 0 (empty) is ok");
+    CHECK(rec_refresh_status_from_scan(1) == 0, "scan 1 is ok");
+    CHECK(rec_refresh_status_from_scan(12) == 0, "scan 12 is ok");
+    CHECK(rec_refresh_status_from_scan(-1) == -1, "scan -1 (opendir fail) is bad");
+    CHECK(rec_refresh_status_from_scan(-2) == -1, "scan -2 (mount fail) is bad");
+    CHECK(rec_refresh_status_from_scan(-3) == -1, "scan -3 (readdir fail) is bad");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = 12;                      /* 真实板：12 条录音，必须成功（原 !=0 误判） */
+    m.refresh_index = 5;
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == 5 &&
+          new_idx == 5 && m.refresh_calls == 1, "flow refresh scan=12 success");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = 1;                       /* 只有 1 条时同样必须成功 */
+    m.refresh_index = 0;
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == 0 &&
+          new_idx == 0, "flow refresh scan=1 success");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = -1;                      /* 打开目录失败 */
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == REC_RN_ERR_REFRESH &&
+          m.rename_calls == 1 && m.refresh_calls == 1, "flow refresh scan=-1 -> -4");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = -2;                      /* 挂载失败 */
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == REC_RN_ERR_REFRESH,
+          "flow refresh scan=-2 -> -4");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = -3;                      /* 读取中途失败 */
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == REC_RN_ERR_REFRESH,
+          "flow refresh scan=-3 -> -4");
+
+    memset(&m, 0, sizeof(m));
+    m.use_scan_sem = 1;
+    m.scan_rc = 0;                       /* 空目录：扫描成功但找不到新名 → 刷新异常 -4 */
+    m.refresh_index = -1;
+    CHECK(rec_rename_flow("/YMGUI/RECORD/REC_0001.WAV", "meeting",
+                          mock_rename, mock_refresh, &m, &new_idx) == REC_RN_ERR_REFRESH,
+          "flow refresh empty dir no match -> -4");
 
     if (fails == 0) { printf("rec_name_host_test: OK\n"); return 0; }
     printf("rec_name_host_test: %d failed\n", fails);
