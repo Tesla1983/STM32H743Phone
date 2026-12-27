@@ -582,7 +582,11 @@ static void run_bench(void)
         }
         g_sd_step = STEP_8_WRITE;
         c0 = DWT->CYCCNT;
-        sd_op_retry(1, sector, SD_BENCH_NSEC, s_wr);
+        /* 2026-12-27 审计 P2：8 扇区写返回码原先被 (void) 丢弃，而
+         * tools/sd_check.py 一直按「低 8 位=用例①、高 8 位=用例②」展示
+         * g_sd_write_rc（与 g_sd_read_rc 同口径）⇒ ② 写 rc 恒显示 0，
+         * 极端情况下写失败但比对凑巧一致时会把测试本身放行。补上高 8 位。 */
+        g_sd_write_rc |= ((uint32_t)sd_op_retry(1, sector, SD_BENCH_NSEC, s_wr)) << 8;
         g_sd_wr_cyc = DWT->CYCCNT - c0;
 
         memset(s_rd, 0, SD_BENCH_NSEC * SD_SECTOR_BYTES);

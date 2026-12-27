@@ -12,6 +12,11 @@
 （写回 rc / 读回 rc / 失配 三者全查），三个测试阶段（轮询基线 / IDMA / 高速组）
 共用同一条规则；这里覆盖「读回失败但 restore_mis=0」的假通过边界，以及恢复
 验证失败后立即停止重复测试的故障注入。
+
+审计 P1 + P2（2026-12-27 八审）：
+  · P1：备份成功但恢复未执行时，脚本不得建议 probe-rs reset（会清掉 SRAM 中
+    唯一的 s_bak）—— reset_allowed()/reset_advice() 统一安全处置；
+  · P2：测试自身的写/读返回码非 0 而数据失配为 0 时，stage_verdict 必须失败。
 """
 import sys
 import unittest
@@ -190,6 +195,85 @@ class TestScriptContract(unittest.TestCase):
 
     def test_check_uses_stage_verdict(self):
         self.assertIn("sd_safety.stage_verdict(", self._src("sd_check.py"))
+
+    def test_all_scripts_use_safe_reset_advice(self):
+        # 八审 P1：复位/未完成处置文案必须集中在 sd_safety.reset_advice，
+        # 脚本内不得再散落「probe-rs reset 后重跑」的硬编码建议。
+        for name in ("sd_check.py", "sd_dma_check.py"):
+            src = self._src(name)
+            self.assertIn("sd_safety.reset_advice(", src,
+                          "%s 未走统一安全处置文案" % name)
+            self.assertNotIn("probe-rs reset 后重跑", src,
+                             "%s 仍有硬编码复位建议" % name)
+
+    def test_scripts_include_test_io_rc_in_verdict(self):
+        for name in ("sd_check.py", "sd_dma_check.py"):
+            src = self._src(name)
+            self.assertIn("test_write_rc=", src,
+                          "%s 未把测试写返回码纳入判定" % name)
+            self.assertIn("test_read_rc=", src,
+                          "%s 未把测试读返回码纳入判定" % name)
+        self.assertIn('g_sd_dma_w_rc', self._src("sd_dma_check.py"))
+        self.assertIn('g_sd_dma_r_rc', self._src("sd_dma_check.py"))
+
+
+class TestResetAdvice(unittest.TestCase):
+    """八审 P1：bak_rc==0 时禁止建议复位（s_bak 是唯一原始数据副本）。"""
+
+    def test_reset_only_when_backup_not_succeeded(self):
+        self.assertFalse(S.reset_allowed(0), "备份成功时绝不可建议复位")
+        self.assertTrue(S.reset_allowed(2))
+        self.assertTrue(S.reset_allowed(0xFFFFFFFF), "从未备份成功 ⇒ 无 s_bak 可丢")
+
+    def test_advice_when_backup_succeeded_forbids_reset(self):
+        msg = S.reset_advice(0)
+        self.assertIn("不得复位", msg)
+        self.assertIn("s_bak", msg)
+        self.assertIn("sd_restore.py", msg)
+        self.assertNotIn("probe-rs reset 后重跑", msg)
+
+    def test_advice_when_backup_failed_allows_reset_after_confirm(self):
+        msg = S.reset_advice(2)
+        self.assertIn("probe-rs reset 后重跑", msg)
+        self.assertIn("确认固件未进入写入测试", msg)
+
+
+class TestTestIoVerdict(unittest.TestCase):
+    """八审 P2：数据失配为 0 但测试写/读返回码非 0，必须判失败。"""
+
+    def test_test_io_bad(self):
+        self.assertFalse(S.test_io_bad(0, 0))
+        self.assertTrue(S.test_io_bad(2, 0))
+        self.assertTrue(S.test_io_bad(0, 3))
+        self.assertTrue(S.test_io_bad(0xFFFFFFFF, 0))
+
+    def test_write_rc_fail_with_zero_mismatch_never_pass(self):
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, data_bad=False,
+                                         test_write_rc=2, test_read_rc=0), 2)
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, data_bad=False,
+                                         test_write_rc=0, test_read_rc=4), 2)
+        # 低速轮询(3) / IDMA(4) 均按 data_rc 参数返回非零
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, test_write_rc=1,
+                                         restore_rc=3, data_rc=2), 2)
+
+    def test_io_fail_high_16bits_polling(self):
+        # 固件 g_sd_write_rc / g_sd_read_rc 低 8 位=用例①、高 8 位=用例②
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, test_write_rc=0x0200), 2)
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, test_read_rc=0x0400), 2)
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0,
+                                         test_write_rc=0x0001, test_read_rc=0x0200), 2)
+
+    def test_priority_backup_and_restore_beat_test_io(self):
+        # 备份失败(1) / 恢复失败(3/4) 仍优先于测试写读返回码失败(2)
+        self.assertEqual(S.stage_verdict(2, 0, 0, 0, test_write_rc=2), 1)
+        self.assertEqual(S.stage_verdict(0, 0, 1, 0, test_write_rc=2,
+                                         restore_rc=3), 3)
+        self.assertEqual(S.stage_verdict(0, 1, 0, 0, test_read_rc=3,
+                                         restore_rc=4), 4)
+
+    def test_all_zero_passes(self):
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0,
+                                         test_write_rc=0, test_read_rc=0), 0)
 
 
 class TestRunRepeat(unittest.TestCase):

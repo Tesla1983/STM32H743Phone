@@ -25,7 +25,7 @@
 ------
     0   四项全过（--repeat N 时要求 N 轮全过）
     1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
-    2   数据通路失配（② 或 ③ 非 0）—— SDMMC 配置有问题
+    2   数据通路失配（② 或 ③ 非 0，或测试写/读返回码非 0）—— SDMMC 配置有问题
     3   原内容恢复失败（写回/读回返回码非 0，或读回失配非 0）—— **最优先判定**
        （不再被 2 掩盖）；卡内容可能已被改写，立即中止 --repeat 后续轮次
        （禁止重读损坏扇区覆盖 s_bak）
@@ -112,7 +112,14 @@ def run_once():
     time.sleep(1.0)
     b = rd1("g_loop_count")
     if a == b:
-        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）→ 先 probe-rs reset" % a)
+        # 八审 P1：主循环停摆可能是上一次测试中途挂死；此时若备份成功，
+        # s_bak 是卡上原始内容的唯一副本，绝不能建议直接复位。
+        try:
+            _bak = rd1("g_sd_bak_rc")
+        except Exception:
+            _bak = 0xFFFFFFFF
+        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）" % a)
+        print("       " + sd_safety.reset_advice(_bak))
         return 1
     print("主循环在跑：g_loop_count %d → %d" % (a, b))
 
@@ -208,11 +215,14 @@ def run_once():
     # 2026-12-27 审计 P1（七审）：恢复判定统一走 sd_safety.stage_verdict，写回/读回/
     # 失配三者全查；0xFFFFFFFF 哨兵仅用于"数据未完成"或"恢复未执行"，读回失败
     # （mis 被固件记哨兵）按恢复失败判，不再被误归为"未完成"。
+    # 八审 P2：测试自身的 ①/② 写、读返回码（g_sd_write_rc / g_sd_read_rc
+    # 低 8 位=①、高 8 位=②）全部纳入判定；失配为 0 但操作失败也不得 PASS。
     v = sd_safety.stage_verdict(
         backup_rc=bak_rc,
         restore_write_rc=rest_rc, restore_read_rc=rest_rrc, restore_mis=rest_mis,
         data_bad=(mis1 != 0 or mis2 != 0),
         data_sentinel=(mis1 == 0xFFFFFFFF or mis2 == 0xFFFFFFFF),
+        test_write_rc=write_rc, test_read_rc=read_rc,
         restore_rc=3, data_rc=2)
 
     if v == 3:
@@ -229,17 +239,18 @@ def run_once():
         print("")
         if bak_rc != 0:
             print("[FAIL] 备份原内容失败（g_sd_bak_rc=%d）：本轮未做写读测试，旧诊断量不可信。" % bak_rc)
-            print("       卡状态/供电/接触未确认前不要重跑。")
         elif sd_safety.restore_pending(rest_rc, rest_rrc):
-            print("[FAIL] 台架未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵）："
-                  "不得判通过，先 probe-rs reset 后重跑。")
+            print("[FAIL] 台架未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵）。")
         else:
-            print("[FAIL] 台架未完成（诊断量仍为 0xFFFFFFFF 哨兵）：不得判通过，先 probe-rs reset 后重跑。")
+            print("[FAIL] 台架未完成（数据诊断量仍为 0xFFFFFFFF 哨兵）。")
+        print("       " + sd_safety.reset_advice(bak_rc))
         return 1
 
     if v == 2:
         print("")
-        print("[FAIL] 写→读比对失配（单扇区 %d 字节 / 多扇区 %d 字节）" % (mis1, mis2))
+        print("[FAIL] 写→读比对失配（单扇区 %d 字节 / 多扇区 %d 字节）或测试读写返回码非 0"
+              "（写rc=0x%08X 读rc=0x%08X）"
+              % (mis1, mis2, write_rc, read_rc))
         print("       数据通路有问题。下一步按下列顺序排查：")
         print("       1. 失配是否成片且按 512 B 对齐 ⇒ 多块传输地址没递增；")
         print("       2. 失配恒为某固定值 ⇒ 卡没真写进去（写保护 / 状态未等 TRANSFER）；")

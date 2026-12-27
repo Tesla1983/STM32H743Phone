@@ -2610,5 +2610,15 @@
 #     sd_restore.py 均改用统一规则；sd_safety_host_test.py 扩到 33 项。
 #   资源：FLASH 1,736,952 B（82.82%，+32 B）；heap0 37,112 B 不变；SRAM2 +8 B。
 #   r16-freeze 标签仍指向 b73e3bc 原快照，未移动。
-e85d051a054f2b9fa6bf99c34abf568afefa327b58050c99f89c34db71291874  ymgui-h743.bin
-e43fd718811af2036590a96664fb131074773edb5ae5d807f209b10f1285d070  ymgui-h743.elf
+#
+# 【2026-12-27 八次更新：SD 未完成分支防复位 + 测试读写返回码纳入判定（规则 a）】
+#   src/sd_card.c：run_bench() 用例② 8 扇区轮询写返回码并入 g_sd_write_rc 高 8 位
+#     （原被 (void) 丢弃，与 g_sd_read_rc 及脚本展示口径一致）。
+#   tools/sd_safety.py：新增 reset_allowed()/reset_advice()（bak_rc==0 时禁止
+#     建议 probe-rs reset，先 SWD 导出 s_bak）、test_io_bad()，并把测试写/读
+#     返回码并入 stage_verdict()；三脚本统一调用、A/B/C 三段同规则；
+#     sd_dma_check.py 快照 B 阶段 w/rc 避免被 --hs 覆盖；sd_safety_host_test 33→43 项。
+#   资源：FLASH 1,736,968 B（82.83%，+16 B）；heap0 37,112 B、SRAM2 105,680 B 均不变。
+#   r16-freeze 标签仍指向 b73e3bc，未移动。
+9a39bf84a723e24d8cf79a6a067ba2bc95dacfd1f82b1358fdf95180a1c2bcb1  ymgui-h743.bin
+12606d693e95666bf57bfb80197eb5e616e076a3171a848a91f33482de3cd0c7  ymgui-h743.elf

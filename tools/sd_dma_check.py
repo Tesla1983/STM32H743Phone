@@ -36,7 +36,9 @@
 ------
     0   全部通过（--repeat N 时要求 N 轮全过）
     1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
-    2   IDMA 或轮询基线数据通路失配（写进去的读回来不一致）
+       （未完成分支的处置由 sd_safety.reset_advice 统一给出：bak_rc==0 时严禁复位，
+       先 SWD 导出 s_bak）
+    2   IDMA 或轮询基线数据通路失配（写进去的读回来不一致），或测试写/读返回码非 0
     3   L3 没生效（IDMA 写后 CPU 仍读到哨兵）—— 最危险的一类：静默损坏
     4   原内容恢复失败 —— **最优先判定**（含轮询基线/IDMA/高速组；不被 2/3 掩盖）；
        写回 rc、**读回 rc**、读回失配 三者任一异常都算恢复失败（2026-12-27 审计 P1：
@@ -174,15 +176,25 @@ def run_once(with_hs):
     time.sleep(1.0)
     b = rd1("g_loop_count")
     if a == b:
-        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）→ 先 probe-rs reset" % a)
+        # 八审 P1：主循环停摆可能是上一次测试中途挂死；若 bak_rc==0，
+        # s_bak 是卡上原始内容的唯一副本，绝不能建议直接复位。
+        try:
+            _bak = rd1("g_sd_bak_rc")
+        except Exception:
+            _bak = 0xFFFFFFFF
+        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）" % a)
+        print("       " + sd_safety.reset_advice(_bak))
         return 1
 
     # ---- A. 轮询基线 ----
     st = trigger(1)
     if st != 2:
         print("[FAIL] 轮询基线没跑完（g_sd_state=%d）" % st)
+        if st == 0:
+            print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
         return 1
     base_wr, base_rd = rd1("g_sd_wr_cyc"), rd1("g_sd_rd_cyc")
+    base_wrc, base_rrc = rd1("g_sd_write_rc"), rd1("g_sd_read_rc")
     base_mis, base_rest = rd1("g_sd_mis2"), rd1("g_sd_restore_mis")
     base_restr = rd1("g_sd_restore_rc")
     base_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
@@ -191,12 +203,14 @@ def run_once(with_hs):
     # 2026-12-27 审计 P1：轮询基线结果必须先判定（尤其恢复失败）——
     # 绝不能带着未恢复的卡直接进 IDMA（IDMA 阶段会重读扇区覆盖 s_bak）。
     # 七审 P1：恢复判定统一交给 sd_safety.stage_verdict（写回/读回/失配三者全查）。
+    # 八审 P2：轮询基线自身的写/读返回码（低 8 位=①、高 8 位=②）也纳入判定。
     bv = sd_safety.stage_verdict(
         backup_rc=base_bak,
         restore_write_rc=base_restr, restore_read_rc=base_restread,
         restore_mis=base_rest,
         data_bad=(base_mis != 0),
         data_sentinel=(base_mis == SENTINEL),
+        test_write_rc=base_wrc, test_read_rc=base_rrc,
         restore_rc=4, data_rc=2)
     if bv != 0:
         print("")
@@ -213,9 +227,12 @@ def run_once(with_hs):
             elif sd_safety.restore_pending(base_restr, base_restread):
                 print("[FAIL] 轮询基线未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
             else:
-                print("[FAIL] 轮询基线未完成（诊断量仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
+                print("[FAIL] 轮询基线未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
+            print("       " + sd_safety.reset_advice(base_bak))
             return 1
-        print("[FAIL] 轮询基线写→读失配 %d 字节，不进入 IDMA。" % base_mis)
+        print("[FAIL] 轮询基线写→读失配 %d 字节或测试写/读返回码非 0"
+              "（写rc=0x%08X 读rc=0x%08X），不进入 IDMA。"
+              % (base_mis, base_wrc, base_rrc))
         return 2
 
     # ---- B. IDMA @25MHz ----
@@ -226,6 +243,8 @@ def run_once(with_hs):
     st = trigger(4)
     if st != 2:
         print("[FAIL] IDMA 用例没跑完（g_sd_state=%d）" % st)
+        if st == 0:
+            print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
         return 1
     dma_wr, dma_rd = rd1("g_sd_dma_wr_cyc"), rd1("g_sd_dma_rd_cyc")
     dma_mis   = rd1("g_sd_dma_mis")
@@ -247,18 +266,28 @@ def run_once(with_hs):
     dma_restr = rd1("g_sd_restore_rc")
     dma_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
     dma_bak   = rd1("g_sd_bak_rc")
+    # 八审 P2：B 阶段的写/读返回码与失败现场**立即快照** ——
+    # 否则一旦执行 C 阶段(--hs)，全局 g_sd_dma_*_rc 会被覆盖，无法区分两阶段。
+    dma_w_rc   = rd1("g_sd_dma_w_rc")
+    dma_r_rc   = rd1("g_sd_dma_r_rc")
+    dma_w_err  = rd1("g_sd_dma_w_errcode")
+    dma_r_err  = rd1("g_sd_dma_r_errcode")
+    dma_w_sta  = rd1("g_sd_dma_w_sta")
+    dma_r_sta  = rd1("g_sd_dma_r_sta")
     dma_clk   = rd1("g_sd_dma_clkdiv")
     buf_addr  = rd1("g_sd_dma_buf_addr")
     sector    = rd1("g_sd_sector")
 
     # 七审 P1：IDMA 阶段恢复/备份/未完成判定 —— 不通过立即中止，**不进入高速组**
     # （恢复失败时再跑高速组会重读损坏扇区覆盖 s_bak，与轮询基线同一原则）。
+    # 八审 P2：IDMA 写/读返回码纳入该阶段判定（失配为 0 也不得 PASS）。
     bv = sd_safety.stage_verdict(
         backup_rc=dma_bak,
         restore_write_rc=dma_restr, restore_read_rc=dma_restread,
         restore_mis=dma_rest,
         data_bad=(dma_mis != 0),
         data_sentinel=(dma_mis == SENTINEL),
+        test_write_rc=dma_w_rc, test_read_rc=dma_r_rc,
         restore_rc=4, data_rc=2)
     if bv == 4:
         print("")
@@ -275,8 +304,8 @@ def run_once(with_hs):
         elif sd_safety.restore_pending(dma_restr, dma_restread):
             print("[FAIL] IDMA 阶段未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入高速组。")
         else:
-            print("[FAIL] IDMA 阶段未完成（诊断量仍为 0xFFFFFFFF 哨兵），不进入高速组。")
-        print("       不得判通过：先 probe-rs reset 后重跑。")
+            print("[FAIL] IDMA 阶段未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），不进入高速组。")
+        print("       " + sd_safety.reset_advice(dma_bak))
         return 1
 
     # ---- C. IDMA @50MHz（可选）----
@@ -285,6 +314,8 @@ def run_once(with_hs):
         st = trigger(5)
         if st != 2:
             print("[FAIL] 高速用例没跑完（g_sd_state=%d）" % st)
+            if st == 0:
+                print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
             return 1
         _stale = rd1("g_sd_dma_stale")
         _base = rd1("g_sd_dma_stale_base")
@@ -297,6 +328,10 @@ def run_once(with_hs):
             # 七审 P1：高速组必须和 IDMA 组一样读全恢复三元组 + 备份返回码
             rest=rd1("g_sd_restore_mis"), restr=rd1("g_sd_restore_rc"),
             restread=rd1("g_sd_restore_read_rc"), bak=rd1("g_sd_bak_rc"),
+            # 八审 P2：高速组自己的 IDMA 写/读返回码与失败现场
+            w_rc=rd1("g_sd_dma_w_rc"), r_rc=rd1("g_sd_dma_r_rc"),
+            w_err=rd1("g_sd_dma_w_errcode"), r_err=rd1("g_sd_dma_r_errcode"),
+            w_sta=rd1("g_sd_dma_w_sta"), r_sta=rd1("g_sd_dma_r_sta"),
             irq=rd1("g_sd_dma_irq"),
             hal=rd1("g_sd_dma_hal_rc"), sta=rd1("g_sd_dma_sta"),
             err=rd1("g_sd_dma_errcode"),
@@ -307,6 +342,7 @@ def run_once(with_hs):
             restore_mis=hs["rest"],
             data_bad=(hs["mis"] != 0 or hs["xstale"] != 0),
             data_sentinel=(hs["mis"] == SENTINEL),
+            test_write_rc=hs["w_rc"], test_read_rc=hs["r_rc"],
             restore_rc=4, data_rc=2)
     else:
         hv = None
@@ -336,6 +372,9 @@ def run_once(with_hs):
           % (dma_irq, dma_wrcb, dma_rdcb, dma_errcb))
     print("【判据】IDMA 读回失配 %d 字节（判据 0）   %s"
           % (dma_mis, "OK" if dma_mis == 0 else "FAIL"))
+    print("【判据】IDMA 写/读操作返回码 w_rc=%d r_rc=%d（判据: 全 0）   %s"
+          % (dma_w_rc, dma_r_rc,
+             "OK" if not sd_safety.test_io_bad(dma_w_rc, dma_r_rc) else "FAIL"))
     print("【判据】★哨兵残留 %d 字节 − 基线 %d = %d（判据 0）   %s"
           % (dma_stale, dma_base, dma_xstale, "OK" if dma_xstale == 0 else "FAIL"))
     print("         （先把读缓冲填 0x5A 并读一遍，再让 IDMA 改写；基线 = 图案里本来就有的"
@@ -345,18 +384,23 @@ def run_once(with_hs):
           % (dma_restr, dma_restread, dma_rest,
              "OK" if not sd_safety.restore_bad(dma_restr, dma_restread, dma_rest) else "FAIL"))
     if with_hs and hs:
-        print("【判据】高速组：失配 %d  哨兵 %d−基线 %d=%d  恢复 写回rc=%d 读回rc=%d 失配 %d  速度=%s"
+        print("【判据】高速组：失配 %d  哨兵 %d−基线 %d=%d  写/读rc=%d/%d  "
+              "恢复 写回rc=%d 读回rc=%d 失配 %d  速度=%s"
               % (hs["mis"], hs["stale"], hs["base"], hs["xstale"],
-                 hs["restr"], hs["restread"], hs["rest"],
+                 hs["w_rc"], hs["r_rc"], hs["restr"], hs["restread"], hs["rest"],
                  SPEED_MODE.get(hs["mode"], "?")))
     print("")
+    # 八审 P2：用 B 阶段快照打印（--hs 会覆盖全局 g_sd_dma_*_rc，不能事后重读）
     print("失败现场（成功时全 0 / OK）：")
-    print("  IDMA 写用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
-          % (rd1("g_sd_dma_w_rc"), rd1("g_sd_dma_w_errcode"),
-             bits_desc(rd1("g_sd_dma_w_errcode"), ERR_BIT_NAME)))
-    print("  IDMA 读用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
-          % (rd1("g_sd_dma_r_rc"), rd1("g_sd_dma_r_errcode"),
-             bits_desc(rd1("g_sd_dma_r_errcode"), ERR_BIT_NAME)))
+    print("  B 组 IDMA 写用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
+          % (dma_w_rc, dma_w_err, bits_desc(dma_w_err, ERR_BIT_NAME)))
+    print("  B 组 IDMA 读用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
+          % (dma_r_rc, dma_r_err, bits_desc(dma_r_err, ERR_BIT_NAME)))
+    if with_hs and hs:
+        print("  C 组 IDMA 写用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
+              % (hs["w_rc"], hs["w_err"], bits_desc(hs["w_err"], ERR_BIT_NAME)))
+        print("  C 组 IDMA 读用例 rc=%d  ErrorCode=0x%08X ⇒ %s"
+              % (hs["r_rc"], hs["r_err"], bits_desc(hs["r_err"], ERR_BIT_NAME)))
     print("  轮询重试 %d 次" % rd1("g_sd_retry"))
     pre = bench.rd("g_sd_dma_snap_pre", 8)
     post = bench.rd("g_sd_dma_snap_post", 8)
@@ -386,8 +430,8 @@ def run_once(with_hs):
         elif sd_safety.restore_pending(hs["restr"], hs["restread"]):
             print("[FAIL] 高速组未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），本轮无效。")
         else:
-            print("[FAIL] 高速组未完成（诊断量仍为 0xFFFFFFFF 哨兵），本轮无效。")
-        print("       不得判通过：先 probe-rs reset 后重跑。")
+            print("[FAIL] 高速组未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），本轮无效。")
+        print("       " + sd_safety.reset_advice(hs["bak"]))
         return 1
 
     if dma_irq == 0 or dma_wrcb == 0 or dma_rdcb == 0:
@@ -408,17 +452,20 @@ def run_once(with_hs):
         print("          ARMv7-M 是「编号越大优先级越高」（第一版按反的理解写，实测残留 3438 字节）。")
         return 3
 
-    if dma_mis != 0:
+    if dma_mis != 0 or sd_safety.test_io_bad(dma_w_rc, dma_r_rc):
         print("")
-        print("[FAIL] IDMA 数据通路失配 %d 字节。" % dma_mis)
+        print("[FAIL] IDMA 数据通路失配 %d 字节或写/读操作返回码非 0（w_rc=%d r_rc=%d）。"
+              % (dma_mis, dma_w_rc, dma_r_rc))
         print("       HAL 返回 %s / ErrorCode 0x%08X / STA 0x%08X"
               % (CARD_RC.get(dma_hal, "0x%08X" % dma_hal), dma_err, dma_sta))
         return 2
 
     if hv not in (None, 0):
         print("")
-        print("[FAIL] 高速（50MHz）组未全过：失配 %d / 哨兵超基线 %d / 恢复 写回rc=%d 读回rc=%d 失配 %d"
-              % (hs["mis"], hs["xstale"], hs["restr"], hs["restread"], hs["rest"]))
+        print("[FAIL] 高速（50MHz）组未全过：失配 %d / 哨兵超基线 %d / 写读rc=%d/%d / "
+              "恢复 写回rc=%d 读回rc=%d 失配 %d"
+              % (hs["mis"], hs["xstale"], hs["w_rc"], hs["r_rc"],
+                 hs["restr"], hs["restread"], hs["rest"]))
         print("       固件在用例结束时已把总线退回默认 25MHz，不影响后续功能。")
         return 2
 

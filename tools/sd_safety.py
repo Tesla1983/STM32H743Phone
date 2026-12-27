@@ -15,12 +15,21 @@
   · 失配字节数 g_sd_restore_mis
 且轮询基线 / IDMA / 高速(--hs) 三个阶段都必须用同一条规则。
 
+2026-12-27 审计 P1 + P2（八审）：
+  · P1：备份成功（bak_rc==0）但台架未完成（恢复仍未执行/卡在半途）时，
+    原脚本建议「probe-rs reset 后重跑」⇒ 复位会清掉 SRAM 中唯一的原始备份
+    s_bak，而卡可能已被测试图案改写。安全规则：只有 bak_rc != 0（备份失败
+    或从未备份成功，固件不会进入写入）才允许建议复位；bak_rc == 0 一律
+    禁止复位/续测，先 SWD 导出 s_bak。
+  · P2：测试过程自身的写入/读取返回码也必须纳入 PASS 判定（失配为 0 但
+    读写操作返回非 0 时不得通过）。
+
 规则（唯一真相）：
   1. 备份失败（bak_rc!=0）、数据诊断量仍为 0xFFFFFFFF 哨兵、或恢复步骤根本没执行
      （恢复写/读返回码仍为 0xFFFFFFFF）→ rc=1（不可判通过）；
   2. 原内容恢复失败（写回 rc != 0 或 读回 rc != 0 或 失配 != 0）→ 优先于数据失配
      返回恢复失败码（3=轮询 / 4=IDMA），且该轮之后绝不继续（禁止覆盖 s_bak）；
-  3. 仅数据失配 → data_rc（2）；
+  3. 测试数据失配或测试写/读返回码非 0 → data_rc（2）；
   4. 全 0 → 0。
 """
 
@@ -41,6 +50,33 @@ def restore_bad(write_rc, read_rc, mis):
     return write_rc != 0 or read_rc != 0 or mis != 0
 
 
+def test_io_bad(write_rc, read_rc):
+    """测试过程自身的写/读返回码是否非 0（八审 P2：失配为 0 也不得 PASS）。"""
+    return write_rc != 0 or read_rc != 0
+
+
+def reset_allowed(backup_rc):
+    """前置/未完成分支是否允许建议 probe-rs reset（纯函数，八审 P1）。
+
+    仅当备份未成功（bak_rc != 0：备份失败或本启动从未备份成功）时，可认为
+    当前没有需要保留的 s_bak，确认未进入写入前可复位；一旦 bak_rc == 0，
+    SRAM 中的 s_bak 就是原始扇区的唯一副本，卡可能已被测试图案改写，
+    复位会清掉这份备份 ⇒ 绝不能建议复位。
+    """
+    return backup_rc != 0
+
+
+def reset_advice(backup_rc):
+    """前置/未完成分支的安全处置文案（所有脚本统一调用，禁止散落复位建议）。"""
+    if reset_allowed(backup_rc):
+        return ("备份未成功（g_sd_bak_rc=%d）——确认固件未进入写入测试、"
+                "且卡状态/供电/接触正常后，可 probe-rs reset 后重跑。" % backup_rc)
+    return ("⚠ 原内容备份成功（g_sd_bak_rc=0），s_bak 是原始扇区的唯一副本；"
+            "**不得复位、不得续测**（复位会清除 SRAM 中的 s_bak）；"
+            "立即用 SWD 把 s_bak（g_sd_bak_addr 指向区）导出到电脑，"
+            "再执行 python tools/sd_restore.py。")
+
+
 def verdict_rc(backup_rc=0, sentinel=False, restore_bad=False, data_bad=False,
                restore_rc=3, data_rc=2):
     """单轮判定优先级（纯函数）。"""
@@ -55,11 +91,13 @@ def verdict_rc(backup_rc=0, sentinel=False, restore_bad=False, data_bad=False,
 
 def stage_verdict(backup_rc, restore_write_rc, restore_read_rc, restore_mis,
                   data_bad=False, data_sentinel=False,
+                  test_write_rc=0, test_read_rc=0,
                   restore_rc=3, data_rc=2):
     """单个测试阶段（轮询基线 / IDMA / 高速组）的统一判定（纯函数）。
 
     把固件恢复三元组映射为退出码：1=备份失败或未完成；restore_rc=恢复失败
-    （写回/读回/失配任一非 0，优先于数据失配）；data_rc=仅数据失配；0=通过。
+    （写回/读回/失配任一非 0，优先于数据失配）；data_rc=测试数据失配或
+    测试写/读返回码非 0；0=通过。
     data_sentinel 只表示**数据**诊断量是否仍为 0xFFFFFFFF（恢复的未执行由
     restore_pending 单独判断，读回失败时 mis=0xFFFFFFFF 属"失败"而非"未完成"）。
     """
@@ -67,7 +105,8 @@ def stage_verdict(backup_rc, restore_write_rc, restore_read_rc, restore_mis,
         backup_rc=backup_rc,
         sentinel=(data_sentinel or restore_pending(restore_write_rc, restore_read_rc)),
         restore_bad=restore_bad(restore_write_rc, restore_read_rc, restore_mis),
-        data_bad=data_bad, restore_rc=restore_rc, data_rc=data_rc)
+        data_bad=(data_bad or test_io_bad(test_write_rc, test_read_rc)),
+        restore_rc=restore_rc, data_rc=data_rc)
 
 
 def run_repeat(n, run_once, stop_codes=(1, 3)):
