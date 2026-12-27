@@ -34,8 +34,8 @@
 
 退出码
 ------
-    0   全部通过
-    1   前置不满足（主循环没跑 / 卡没识别 / 符号重名 / 中断没进来）
+    0   全部通过（--repeat N 时要求 N 轮全过）
+    1   前置不满足 / 参数错误（--repeat 需 >=1 整数；未知参数一律非零退出）
     2   IDMA 数据通路失配（写进去的读回来不一致）
     3   L3 没生效（IDMA 写后 CPU 仍读到哨兵）—— 最危险的一类：静默损坏
     4   原内容恢复失败 —— 卡上数据可能被改写，需人工检查
@@ -329,10 +329,17 @@ def run_once(with_hs):
 
 
 def main():
-    with_hs = "--hs" in sys.argv
-    n = 1
-    if "--repeat" in sys.argv:
-        n = int(sys.argv[sys.argv.index("--repeat") + 1])
+    # ⚠ 2026-12-27 审计 P2：参数严格解析（tools/cli_args.py）——--repeat 必须
+    # 是 >=1 的整数（`--repeat 0` / 负数旧实现会零轮执行却返回 0 = 假通过）；
+    # 缺值 / 非数字 / 未知参数一律 rc=1。
+    import cli_args
+    try:
+        n, sw = cli_args.parse_repeat_args(sys.argv[1:], allowed_switches=("--hs",))
+    except ValueError as e:
+        print("[FAIL] 参数错误：%s" % e)
+        print("       用法：python tools/sd_dma_check.py [--hs] [--repeat N]（N 为 >=1 的整数）")
+        return 1
+    with_hs = "--hs" in sw
 
     fails = 0
     for i in range(n):

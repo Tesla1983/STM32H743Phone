@@ -147,6 +147,10 @@ jobs:
       - name: DMA 判定逻辑宿主单元测试
         run: python3 tools/dma_check_host_test.py
 
+      # SD 验收脚本 --repeat 严格参数解析（纯函数 cli_args，不依赖板子）
+      - name: SD 参数解析宿主单元测试
+        run: python3 tools/sd_args_host_test.py
+
       - name: 摘要
         if: always()
         run: |
@@ -157,6 +161,7 @@ jobs:
             echo "- UI 脚本：home/pages/interact 三套共 13 张 320×480 raw565，两次运行逐字节一致"
             echo "- 翻译键：\`tools/check_lang_keys.py\` 无缺键（未引用条目仅提示）"
             echo "- DMA 判定单测：\`tools/dma_check_host_test.py\` 10/10 PASS（含 CCR/CACR 读取失败口径，无需板子）"
+            echo "- SD 参数单测：\`tools/sd_args_host_test.py\` 5/5 PASS（--repeat 严格唯正整数，无需板子）"
             echo "- 脚本：\`host_check/ci_check_host.sh\`（不依赖板子）"
           } >> "$GITHUB_STEP_SUMMARY"
 

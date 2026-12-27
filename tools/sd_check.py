@@ -15,12 +15,13 @@
 
 用法
 ----
-    python tools/sd_check.py
+    python tools/sd_check.py                  # 单轮
+    python tools/sd_check.py --repeat 5       # 连跑 5 轮（抓间歇失败）
 
 退出码
 ------
-    0   四项全过
-    1   前置不满足（主循环没跑 / 卡没识别 / 符号重名）
+    0   四项全过（--repeat N 时要求 N 轮全过）
+    1   前置不满足 / 参数错误（--repeat 需 >=1 整数；未知参数一律非零退出）
     2   数据通路失配（② 或 ③ 非 0）—— SDMMC 配置有问题
     3   恢复失败（④ 非 0）—— 卡内容被改动，需人工检查该扇区
 """
@@ -220,9 +221,7 @@ def run_once():
           (NSEC, MULTI_BYTES, MULTI_BYTES))
     print("   · 原内容已完整写回并验证 ⇒ **卡上数据无损**。")
     print("")
-    print("⇒ 下一步：L2-3（FatFs 挂到 sd_read_blocks / sd_write_blocks 上）。")
-    print("  ⚠ L2-4（IDMA 高速模式）必须等 L3（SRAM1 非缓存 DMA 区）做完再动，")
-    print("    否则会引入 dma_check.py 用例② 那种「不报错、不 HardFault」的静默损坏。")
+    print("（L2-3 FatFs 已接入；L2-4 IDMA 高速模式已完成并上板验收，判据见 tools/sd_dma_check.py）")
     return 0
 
 
@@ -231,10 +230,18 @@ def main():
 
     为什么要连跑：第一轮四项全过、第二轮却翻车过一次 —— 单次通过不能证明通路稳，
     间歇失败正是本工程最警惕的东西。所以验收要看"连续 N 轮全过"，
-    任何一轮失败都要把失败现场（STA / ErrorCode / 步骤号）打出来。"""
-    n = 1
-    if "--repeat" in sys.argv:
-        n = int(sys.argv[sys.argv.index("--repeat") + 1])
+    任何一轮失败都要把失败现场（STA / ErrorCode / 步骤号）打出来。
+
+    ⚠ 2026-12-27 审计 P2：参数严格解析（tools/cli_args.py）——--repeat 必须
+    是 >=1 的整数；`--repeat 0` / 负数 / 非数字 / 缺值 / 未知参数一律 rc=1，
+    绝不允许"零轮执行却返回 0"。"""
+    import cli_args
+    try:
+        n, _ = cli_args.parse_repeat_args(sys.argv[1:], allowed_switches=())
+    except ValueError as e:
+        print("[FAIL] 参数错误：%s" % e)
+        print("       用法：python tools/sd_check.py [--repeat N]（N 为 >=1 的整数）")
+        return 1
 
     fails = 0
     for i in range(n):
