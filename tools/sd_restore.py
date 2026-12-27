@@ -20,7 +20,9 @@
        顺序与源码书写顺序并不一致，猜地址会写错地方）；
     2. 把 4 KB 原内容分批写进板上的 s_bak；
     3. 写 g_sd_sector，再写 g_sd_test=3 触发"回填写回"；
-    4. 读 g_sd_restore_mis —— **0 即还原成功**。
+    4. 读 g_sd_restore_rc / g_sd_restore_read_rc / g_sd_restore_mis ——
+       **写回 rc、读回 rc、失配三者全 0 才判还原成功**（2026-12-27 审计 P1：
+       原来只判 mis，读回失败且 s_bak 全 0 时会得到 mis==0 的假通过）。
 """
 import argparse
 import os
@@ -31,6 +33,7 @@ import time
 
 sys.path.insert(0, "tools")
 import bench
+import sd_safety
 
 BAK_FILE = "build/sd_bss_sd.bin"
 DEF_SECTOR = 61067264          # 第二轮自检用的扇区（= 总块数 - 2048）
@@ -112,19 +115,27 @@ def main():
         return 1
 
     rc  = rd1("g_sd_restore_rc")
+    rrc = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（0=OK；0xFFFFFFFF=未执行）
     mis = rd1("g_sd_restore_mis")
     hal = rd1("g_sd_hal_rc")
     err = rd1("g_sd_errcode")
     sta = rd1("g_sd_sta")
     rtry = rd1("g_sd_retry")
     print("")
-    print("写回 rc=%d（0=OK）  读回比对失配 = %d 字节  判据 0" % (rc, mis))
+    print("写回 rc=%d（0=OK）  读回 rc=%d（0=OK）  读回比对失配 = %d 字节  判据: 三者全 0"
+          % (rc, rrc, mis))
     print("HAL 返回码=%d  ErrorCode=0x%08X  SDMMC->STA=0x%08X  重试 %d 次"
           % (hal, err, sta, rtry))
 
-    if mis != 0 or rc != 0:
+    if sd_safety.restore_pending(rc, rrc):
+        print("")
+        print("[FAIL] 还原步骤未执行（写回/读回返回码仍为 0xFFFFFFFF 哨兵）= 未验证。")
+        return 1
+
+    if sd_safety.restore_bad(rc, rrc, mis):
         print("")
         print("[FAIL] 还原没成功 —— 扇区 %d 起的 8 个扇区内容仍可能是测试图案。" % args.sector)
+        print("       不要断电/复位覆盖 SRAM 中的 s_bak；排查后重新执行本脚本。")
         return 2
 
     print("")

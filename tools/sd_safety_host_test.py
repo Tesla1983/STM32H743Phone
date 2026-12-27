@@ -2,9 +2,16 @@
 # -*- coding: utf-8 -*-
 """SD 数据保护判定的宿主单元测试（无探针/开发板依赖）。
 
-审计 P1（2026-12-27）：恢复失败必须优先于数据失配；恢复/前置失败后必须立即
+审计 P1（2026-12-27 六审）：恢复失败必须优先于数据失配；恢复/前置失败后必须立即
 中止 --repeat 后续轮次（防止重读损坏扇区覆盖 s_bak）；备份失败或 0xFFFFFFFF
 未完成哨兵不得判通过。
+
+审计 P1（2026-12-27 七审）：固件 run_restore() 丢弃读回返回码 —— s_bak 恰为全 0
+（格式化过的卡尾部扇区常见）且读回失败时，s_rd 仍是 memset 后的全 0 ⇒ mis==0
+假通过。本轮新增 g_sd_restore_read_rc 并把恢复判定统一为 stage_verdict
+（写回 rc / 读回 rc / 失配 三者全查），三个测试阶段（轮询基线 / IDMA / 高速组）
+共用同一条规则；这里覆盖「读回失败但 restore_mis=0」的假通过边界，以及恢复
+验证失败后立即停止重复测试的故障注入。
 """
 import sys
 import unittest
@@ -35,6 +42,154 @@ class TestVerdict(unittest.TestCase):
         self.assertEqual(S.verdict_rc(backup_rc=2, sentinel=False), 1)
         # 备份失败优先于恢复失败
         self.assertEqual(S.verdict_rc(backup_rc=1, restore_bad=True), 1)
+
+
+class TestRestoreRules(unittest.TestCase):
+    """七审 P1 核心：恢复三元组（写回 rc / 读回 rc / 失配）的判定规则。"""
+
+    def test_ok_triplet(self):
+        self.assertFalse(S.restore_bad(0, 0, 0))
+        self.assertFalse(S.restore_pending(0, 0))
+
+    def test_read_back_fail_with_zero_mis_is_bad(self):
+        # ★审计场景：s_bak 全 0 + 读回失败（s_rd 仍全 0）⇒ mis 算出来是 0。
+        # 只看 mis 会假通过；restore_bad 必须因读回 rc 非 0 判失败。
+        self.assertTrue(S.restore_bad(0, 1, 0))
+        self.assertTrue(S.restore_bad(0, 2, 0))
+        self.assertTrue(S.restore_bad(0, 1, 0xFFFFFFFF))
+
+    def test_write_fail_is_bad(self):
+        self.assertTrue(S.restore_bad(2, 0, 0))
+        self.assertTrue(S.restore_bad(2, 1, 4096))
+
+    def test_mis_is_bad(self):
+        self.assertTrue(S.restore_bad(0, 0, 1))
+        self.assertTrue(S.restore_bad(0, 0, 4096))
+
+    def test_pending_sentinel(self):
+        # 恢复步骤根本没跑：写回或读回仍是 0xFFFFFFFF 初值哨兵
+        self.assertTrue(S.restore_pending(0xFFFFFFFF, 0))
+        self.assertTrue(S.restore_pending(0, 0xFFFFFFFF))
+        self.assertTrue(S.restore_pending(0xFFFFFFFF, 0xFFFFFFFF))
+        self.assertFalse(S.restore_pending(0, 1))
+        self.assertFalse(S.restore_pending(2, 0))
+
+
+class TestStageVerdict(unittest.TestCase):
+    """单阶段统一判定：所有测试阶段（基线 / IDMA / 高速）必须共用。"""
+
+    def test_stage_pass(self):
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0), 0)
+
+    def test_stage_restore_read_fail_never_pass(self):
+        # 读回失败但 mis==0（假通过边界）—— 轮询(3) / IDMA/高速(4) 都不得 PASS
+        self.assertEqual(S.stage_verdict(0, 0, 1, 0, restore_rc=3), 3)
+        self.assertEqual(S.stage_verdict(0, 0, 1, 0, restore_rc=4), 4)
+        # 读回 rc 仍是 0xFFFFFFFF 初值 = 恢复步骤根本没执行 → 未完成 rc=1（同样不得 PASS）
+        self.assertEqual(S.stage_verdict(0, 0, 0xFFFFFFFF, 0, restore_rc=4), 1)
+
+    def test_stage_backup_fail_beats_restore(self):
+        self.assertEqual(S.stage_verdict(2, 0, 1, 0), 1)
+        self.assertEqual(S.stage_verdict(2, 1, 0, 0), 1)
+
+    def test_stage_pending(self):
+        # 恢复没执行（返回码仍为哨兵）→ 未完成 rc=1，不误报恢复失败
+        self.assertEqual(S.stage_verdict(0, 0xFFFFFFFF, 0, 0), 1)
+        self.assertEqual(S.stage_verdict(0, 0, 0xFFFFFFFF, 0), 1)
+
+    def test_stage_data_sentinel(self):
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, data_sentinel=True), 1)
+
+    def test_stage_restore_beats_data_mismatch(self):
+        # 恢复读回失败 + 数据失配 → 仍是恢复失败（3/4），不被 data_rc 掩盖
+        self.assertEqual(S.stage_verdict(0, 0, 1, 0, data_bad=True,
+                                         restore_rc=3, data_rc=2), 3)
+        self.assertEqual(S.stage_verdict(0, 1, 0, 0, data_bad=True,
+                                         restore_rc=4, data_rc=2), 4)
+
+    def test_stage_data_mismatch_only(self):
+        self.assertEqual(S.stage_verdict(0, 0, 0, 0, data_bad=True,
+                                         restore_rc=4, data_rc=2), 2)
+
+
+class TestThreeStages(unittest.TestCase):
+    """七审 P2：轮询基线(A) / IDMA(B) / 高速组(C) 三个阶段都必须检查写回+读回 rc。"""
+
+    def test_polling_stage_read_fail(self):
+        # A 阶段：读回失败、失配 0（s_bak 全 0）→ 4（sd_dma_check 约定）
+        self.assertEqual(S.stage_verdict(0, 0, 1, 0, restore_rc=4, data_rc=2), 4)
+
+    def test_idma_stage_read_fail(self):
+        # B 阶段：IDMA 数据失配 0、写回成功、读回失败 → 必须 4，不能因数据 0 放行
+        self.assertEqual(
+            S.stage_verdict(0, 0, 2, 0, data_bad=False, data_sentinel=False,
+                            restore_rc=4, data_rc=2), 4)
+
+    def test_hs_stage_read_fail(self):
+        # C 阶段（--hs）：原实现只读 g_sd_restore_mis 不读 rc —— 读回失败+mis=0 会
+        # 被判成"高速组全过"；统一规则后必须 4。
+        self.assertEqual(
+            S.stage_verdict(0, 0, 1, 0, data_bad=False, data_sentinel=False,
+                            restore_rc=4, data_rc=2), 4)
+
+    def test_hs_stage_write_rc_fail(self):
+        # C 阶段：写回 rc!=0 但读回失配 0 也不得 PASS
+        self.assertEqual(
+            S.stage_verdict(0, 3, 0, 0, restore_rc=4, data_rc=2), 4)
+
+    def test_hs_stage_backup_fail(self):
+        # C 阶段：备份失败提前返回，restore 三元组残留上一阶段 0 —— 不能当成通过
+        self.assertEqual(
+            S.stage_verdict(2, 0, 0, 0, restore_rc=4, data_rc=2), 1)
+
+
+class TestFaultInjection(unittest.TestCase):
+    """P2：恢复验证失败（含读回失败）后必须立即停止重复测试。"""
+
+    def test_read_back_failure_stops_repeat_immediately(self):
+        calls = []
+
+        def once(i):
+            calls.append(i)
+            # 模拟第 1 轮的恢复读回失败但 mis=0（s_bak 全 0）的固件结果
+            return S.stage_verdict(0, 0, 1, 0, data_bad=False, data_sentinel=False,
+                                   restore_rc=4, data_rc=2)
+        rc, done, fails = S.run_repeat(5, once, stop_codes=(1, 4))
+        self.assertEqual((rc, done, fails), (4, 1, 1))
+        self.assertEqual(calls, [0], "恢复读回失败后绝不能跑下一轮（会覆盖 s_bak）")
+
+    def test_hs_read_back_failure_stops_repeat(self):
+        state = {"round": 0}
+
+        def once(i):
+            state["round"] += 1
+            return 4  # 高速组恢复失败（sd_dma_check）
+        rc, done, fails = S.run_repeat(3, once, stop_codes=(1, 4))
+        self.assertEqual((rc, done, fails), (4, 1, 1))
+        self.assertEqual(state["round"], 1)
+
+
+class TestScriptContract(unittest.TestCase):
+    """防回归契约：三个验收/还原脚本必须读取读回返回码并统一走 sd_safety。"""
+
+    def _src(self, name):
+        with open("tools/" + name, "r", encoding="utf-8") as f:
+            return f.read()
+
+    def test_all_scripts_read_restore_read_rc(self):
+        for name in ("sd_check.py", "sd_dma_check.py", "sd_restore.py"):
+            self.assertIn('g_sd_restore_read_rc', self._src(name),
+                          "%s 未读取恢复读回返回码" % name)
+
+    def test_dma_check_three_stages_use_stage_verdict(self):
+        src = self._src("sd_dma_check.py")
+        self.assertGreaterEqual(src.count("sd_safety.stage_verdict("), 3,
+                                "轮询基线/IDMA/高速组三段必须都走 stage_verdict")
+        self.assertIn('restr=rd1("g_sd_restore_rc")', src)
+        self.assertIn('restread=rd1("g_sd_restore_read_rc")', src)
+
+    def test_check_uses_stage_verdict(self):
+        self.assertIn("sd_safety.stage_verdict(", self._src("sd_check.py"))
 
 
 class TestRunRepeat(unittest.TestCase):

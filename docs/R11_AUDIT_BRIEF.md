@@ -7,7 +7,7 @@
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
 > R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
 > R14 归属地重试 + HTTPS 主源 ✅；R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环；
-> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后仅修测试工具与文档，DMA 台架重复运行假通过已闭环（2026-12-27，见 3.7）**。
+> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后以测试工具/文档微调为主，DMA 台架重复运行假通过已闭环、SD 恢复读回验证已闭环（2026-12-27 七审，固件仅加 1 个恢复读回返回码量，见 3.7）**。
 > 运行状态及动态资源数据来自板上实测，固件尺寸与哈希来自构建记录（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
@@ -16,10 +16,10 @@
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
 | 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、`058d3b4`（R15 审计评估与修复）、`05c90a2`（R16 固件基线）、`b73e3bc`（交付文档冻结，tag `r16-freeze`） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d`（1,736,920 B，FLASH 82.82%，heap0 37,112 B） |
-| STM32 ELF | sha256 `38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02` |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `e85d051a054f2b9fa6bf99c34abf568afefa327b58050c99f89c34db71291874`（1,736,952 B，FLASH 82.82%，heap0 37,112 B；2026-12-27 七审后维护构建，见 3.7） |
+| STM32 ELF | sha256 `e43fd718811af2036590a96664fb131074773edb5ae5d807f209b10f1285d070`（1,902,704 B） |
 | ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,984 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
-| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301） |
+| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301）；2026-12-27 SD 恢复读回返回码固件重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`，`g_sd_restore_read_rc=0xFFFFFFFF` 未执行哨兵），`sd_check` 单轮/`--repeat 2`、`sd_dma_check` `--repeat 1`/`--hs --repeat 1` 全 PASS（见 3.7） |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）、`51926657450`（058d3b4 / R15）、`51937938392`（05c90a2 / R16，Run #118）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
@@ -209,8 +209,8 @@
 
 | 项 | 值 |
 |---|---|
-| STM32 bin | `849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d`（1,736,920 B，FLASH 82.82%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +88 B 仅来自 DMA 诊断台架每轮重置，业务固件未变） |
-| STM32 ELF | `38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02`（1,902,652 B） |
+| STM32 bin | `e85d051a054f2b9fa6bf99c34abf568afefa327b58050c99f89c34db71291874`（1,736,952 B，FLASH 82.82%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +120 B：+88 B 为 DMA 诊断台架每轮重置，+32 B 为 SD 恢复读回返回码 `g_sd_restore_read_rc` 及其判定，业务功能未变） |
+| STM32 ELF | `e43fd718811af2036590a96664fb131074773edb5ae5d807f209b10f1285d070`（1,902,704 B） |
 | ESP32 bin | `261868ff142e9ecbac56d84c897d53b6f49032bf9f84d4ceebb2d50bd2ea5baf`（1,401,984 B，66.85%；本地 `sdkconfig.defaults.local` 真实凭据构建，含构建时间，仅记录板上实测值，不作 CI 复现基线；CI 用占位凭据仅验编译/预算） |
 | 构建环境 | Arm GNU Toolchain 14.3.Rel1 (14.3.1)、ESP-IDF v6.1 (`E:\esp\.espressif\v6.1\esp-idf`)、probe-rs 0.29.1、CMake/Ninja；烧录 `probe-rs download`+`reset`（STM32）、`tools/flash.sh COM7`（ESP32） |
 
@@ -267,6 +267,12 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 2026-12-27 四审 P3：`src/dma_bench.h` 历史语气统一为已完成叙述（接入前实测 → 方向②陈旧值成立 → 采用 L3 非缓存 DMA 区）；「稳定运行」改为可核验表述：IDMA 通路 `tools/sd_dma_check.py` 连跑 5 轮 PASS（`docs/TF_CARD_CACHE_ROADMAP.md` / `DEVELOPMENT_LOG.md`），R16 正常使用路径 `tools/sd_check.py` 单/8 扇区逐字节一致。仅注释，STM32 哈希不变；未改分支保护等外部流程设置。
 2026-12-27 五审 P2：`tools/sd_check.py` 与 `tools/sd_dma_check.py` 的 `--repeat` 原为裸 `int(sys.argv[...])`，`--repeat 0`/负数会零轮执行仍返回 0（假通过）；已抽出纯函数 `tools/cli_args.parse_repeat_args()` 严格解析（`--repeat` 须为 >=1 整数，缺值/非数字/重复/未知参数一律 rc=1），新增宿主单测 `tools/sd_args_host_test.py`（5 项）并接入 CI `host-check`；实测坏参数全部 rc=1，板上 `sd_check.py` 单轮/`--repeat 2` 与 `sd_dma_check.py --repeat 1`/`--hs --repeat 1` 全 PASS。仅测试脚本，STM32/ESP32 固件与哈希未动。
 2026-12-27 六审 P1：`sd_check.py`/`sd_dma_check.py` 原恢复失败判定排在数据失配之后（被 return 2 掩盖），`--repeat` 遇失败仍继续下一轮（下一步会重读已损坏扇区覆盖 s_bak），`sd_dma_check.py` 基线阶段的 `base_mis/base_rest` 读而未判即进入 IDMA；另发现固件 `run_bench()` 备份失败提前 `state=2` 返回时不重置 `mis/restore` 诊断量，脚本未查 `bak_rc` 可能误读旧 0 判 PASS。修：新增 `tools/sd_safety.py`（`verdict_rc` 恢复失败优先于数据失配、`run_repeat` 遇恢复/前置失败立即中止）；两脚本改用之，基线阶段先判再进 IDMA，高速组恢复失败归 4，新增 `bak_rc`/`0xFFFFFFFF` 哨兵判定，恢复失败提示明确「不要复位、不要续测、先 SWD 导出 s_bak」；`tools/sd_safety_host_test.py`（11 项）接入 CI host-check。验证：宿主 11/11；故障注入恢复失败首轮即停（rc=3/4）、数据失配继续 3 轮（rc=5）、前置失败即停（rc=1）；板上 `sd_check.py` 单轮/`--repeat 2`、`sd_dma_check.py --repeat 1`/`--hs --repeat 1` 全 PASS。仅测试脚本，固件与哈希未动。
+
+2026-12-27 七审 P1：核对 `src/sd_card.c` `run_restore()` 确认 `(void)sd_op_retry(0, …, s_rd)` 丢弃读回返回码，且 `s_rd` 先被 `memset` 清 0 —— 若 `s_bak` 恰为全 0（格式化后的 TF 卡尾部扇区常见）且读回失败，`count_diff()` 得 0 会把"完全没验证"判成恢复成功；`sd_dma_check.py` 高速组（`--hs`）只读 `g_sd_restore_mis` 未读 `g_sd_restore_rc`，且三个脚本都未单独检查读回 rc（与普通 IDMA 组口径不一致）。另核对出相邻缺口：高速组未查 `g_sd_bak_rc`（备份失败 early-return 时可能读到上一组残留值）、`xstale` 在 `stale/base` 含哨兵时算出 0、IDMA 阶段恢复失败时仍继续进入高速组（会重读损坏扇区覆盖 s_bak）、`sd_restore.py` 同样只判 `mis/rc`。修（固件最小改动 + 测试脚本统一）：
+- **固件**（`src/sd_card.c/.h`）：新增 `g_sd_restore_read_rc`（放 `.bss_sram2`，不占 DTCM heap0；`sd_card_init()` 显式置 `0xFFFFFFFF` 未执行哨兵，因该段 NOLOAD）；`run_restore()` 记录读回返回码，读回失败时 `g_sd_restore_mis` 记 `0xFFFFFFFF` 哨兵（即使旧读法只判 `mis==0` 也不会假通过）。
+- **判定统一**（`tools/sd_safety.py`）：新增 `restore_pending()`（写回或读回 rc 仍为哨兵=未执行→rc=1）、`restore_bad()`（写回 rc≠0 或 读回 rc≠0 或 失配≠0）、`stage_verdict()`（单阶段统一判定，写回/读回/失配全查、恢复失败优先于数据失配）；`sd_check.py`、`sd_dma_check.py` 三个测试阶段（A 轮询基线 / B IDMA / C 高速 `--hs`）、`sd_restore.py` 全部改用；B 阶段恢复/备份/未完成失败在读值后立即中止、不再进入 C 阶段；C 阶段补齐 `g_sd_restore_rc`/`g_sd_restore_read_rc`/`g_sd_bak_rc` 读取与判定，`xstale` 含哨兵时记哨兵；`sd_dma_check.py` 退出码 4 覆盖"读回失败"。
+- **测试**（`tools/sd_safety_host_test.py` 11→33 项，CI `host-check` 自动跑）：覆盖核心边界「读回失败但 `restore_mis=0`」不得通过（轮询 3 / IDMA·高速 4）、写回 rc 失败、恢复未执行哨兵、备份失败优先、三阶段（A/B/C）同规则、故障注入读回失败后 `--repeat` 只跑 1 轮即停（rc=4）、以及脚本契约（三脚本读 `g_sd_restore_read_rc`、三段走 `stage_verdict`）。
+- **验证**：宿主 `sd_safety` 33/33、`sd_args` 5/5、`dma_check` 10/10；STM32 重建 `build/ymgui-h743.bin` 1,736,952 B（+32 B），`check_size_budget stm32` PASS（FLASH 82.82%，heap0 37,112 B / 余 248 B 不变，SRAM2 80.63% +8 B）；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`、`g_sd_restore_read_rc=0xFFFFFFFF`（未执行哨兵），板上 `sd_check.py` 单轮/`--repeat 2`、`sd_dma_check.py --repeat 1`/`--hs --repeat 1` 全 PASS（`写回rc=0 读回rc=0 失配 0` 三段一致）。⚠ 验证边界：本板 TF 卡尾部扇区当前内容非全 0，无法在该卡上自然复现"全 0 备份 + 读回失败"，该假通过边界由宿主单测与纯函数故障注入覆盖；未做真实读回失败的硬件注入（避免人为破坏卡状态）。`r16-freeze` 仍指向 `b73e3bc`，不移动；本次为冻结后固件维护构建（哈希已更新至 `ci/firmware_reference.sha256`）。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 

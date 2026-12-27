@@ -34,6 +34,12 @@ volatile uint32_t g_sd_mis1        = 0xFFFFFFFFu;
 volatile uint32_t g_sd_mis2        = 0xFFFFFFFFu;
 volatile uint32_t g_sd_restore_rc  = 0xFFFFFFFFu;
 volatile uint32_t g_sd_restore_mis = 0xFFFFFFFFu;
+/* 2026-12-27 审计 P1：恢复后读回操作的返回码。
+ * ⚠ 放 .bss_sram2（同 spi_link.c 诊断量套路）：DTCM .bss 加 4 B 都在挤 heap0
+ *   （现余 248 B）。该段 NOLOAD 不保留初始化值 ⇒ 0xFFFFFFFF（未执行哨兵）
+ *   由 sd_card_init() 显式置入（开机必调；脚本只在主循环起来后读）。 */
+__attribute__((used, section(".bss_sram2"), aligned(8)))
+volatile uint32_t g_sd_restore_read_rc;
 volatile uint32_t g_sd_wr_cyc      = 0;
 volatile uint32_t g_sd_rd_cyc      = 0;
 volatile uint32_t g_sd_buf_addr    = 0;
@@ -214,6 +220,9 @@ static void snap(volatile uint32_t *dst)
  * =========================================================================== */
 int sd_card_init(void)
 {
+    /* 恢复读回返回码的"未执行"哨兵：该量在 .bss_sram2（NOLOAD），初始化值不可靠，
+     * 必须在这里显式写（开机 main 会调一次；失败重试重入也无妨）。 */
+    g_sd_restore_read_rc             = 0xFFFFFFFFu;
     g_sd_handle.Instance                 = SDMMC1;
     g_sd_handle.Init.ClockEdge           = SDMMC_CLOCK_EDGE_RISING;
     g_sd_handle.Init.ClockPowerSave      = SDMMC_CLOCK_POWER_SAVE_DISABLE;
@@ -504,8 +513,15 @@ static void run_restore(void)
     g_sd_restore_rc  = (uint32_t)sd_op_retry(1, g_sd_sector, SD_BENCH_NSEC, s_bak);
     g_sd_step = STEP_RESTORE_R;
     memset(s_rd, 0, SD_BENCH_NSEC * SD_SECTOR_BYTES);
-    (void)sd_op_retry(0, g_sd_sector, SD_BENCH_NSEC, s_rd);
-    g_sd_restore_mis = count_diff(s_bak, s_rd, SD_BENCH_NSEC * SD_SECTOR_BYTES);
+    /* 2026-12-27 审计 P1：读回操作的返回码必须记录并判定。原实现 (void) 丢弃
+     * 返回值，若 s_bak 恰为全 0（格式化过的 TF 卡尾部扇区常见）且读回失败，
+     * s_rd 仍是 memset 后的全 0 ⇒ count_diff 得 0 ⇒ 把"完全没验证"判成恢复成功。 */
+    g_sd_restore_read_rc = (uint32_t)sd_op_retry(0, g_sd_sector, SD_BENCH_NSEC, s_rd);
+    /* 读回失败时失配数不可信（s_bak 全 0 时会算出 0）：一律记 0xFFFFFFFF 哨兵，
+     * 保证即使某个只判 mis==0 的旧读法也不会误判成功。 */
+    g_sd_restore_mis = (g_sd_restore_read_rc == 0u)
+                       ? count_diff(s_bak, s_rd, SD_BENCH_NSEC * SD_SECTOR_BYTES)
+                       : 0xFFFFFFFFu;
     g_sd_step = STEP_IDLE;
 }
 

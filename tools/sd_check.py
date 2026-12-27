@@ -7,7 +7,10 @@
   ① 卡能不能识别            g_sd_init_rc == 0，容量 > 0
   ② 写→读逐字节比对（单扇区） g_sd_mis1 == 0
   ③ 写→读逐字节比对（8 扇区） g_sd_mis2 == 0
-  ④ 原内容恢复是否成功       g_sd_restore_mis == 0（对卡做到无损）
+  ④ 原内容恢复是否成功       g_sd_restore_rc == 0 且 g_sd_restore_read_rc == 0
+                             且 g_sd_restore_mis == 0（对卡做到无损）
+  ★2026-12-27 审计 P1：读回返回码必须单独判 —— 读回失败时 s_rd 仍是 memset 后的
+   全 0，若 s_bak 恰为全 0 会得到 mis==0 的假通过（固件此时把 mis 记 0xFFFFFFFF 哨兵）。
 
 为什么必须有 ④：卡是用户自己的 32 GB FAT 卡，上面可能有数据。
 自检选在卡**尾部**扇区，且"先备份 → 写图案 → 比对 → 写回原内容 → 再验证"。
@@ -23,8 +26,9 @@
     0   四项全过（--repeat N 时要求 N 轮全过）
     1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
     2   数据通路失配（② 或 ③ 非 0）—— SDMMC 配置有问题
-    3   原内容恢复失败（④ 非 0）—— **最优先判定**（不再被 2 掩盖）；卡内容可能
-       已被改写，立即中止 --repeat 后续轮次（禁止重读损坏扇区覆盖 s_bak）
+    3   原内容恢复失败（写回/读回返回码非 0，或读回失配非 0）—— **最优先判定**
+       （不再被 2 掩盖）；卡内容可能已被改写，立即中止 --repeat 后续轮次
+       （禁止重读损坏扇区覆盖 s_bak）
 """
 import sys
 import time
@@ -43,7 +47,8 @@ VARS = [
     "g_sd_card_type", "g_sd_block_nbr", "g_sd_block_size", "g_sd_cap_mb",
     "g_sd_clk_div", "g_sd_sector",
     "g_sd_bak_rc", "g_sd_write_rc", "g_sd_read_rc",
-    "g_sd_mis1", "g_sd_mis2", "g_sd_restore_rc", "g_sd_restore_mis",
+    "g_sd_mis1", "g_sd_mis2", "g_sd_restore_rc", "g_sd_restore_read_rc",
+    "g_sd_restore_mis",
     "g_sd_wr_cyc", "g_sd_rd_cyc", "g_sd_buf_addr", "g_sd_card_state",
     # 第二轮新增：用于定位"间歇失败"的寄存器级证据
     "g_sd_wr_addr", "g_sd_rd_addr", "g_sd_bak_addr",
@@ -144,6 +149,7 @@ def run_once():
     mis1      = rd1("g_sd_mis1")
     mis2      = rd1("g_sd_mis2")
     rest_rc   = rd1("g_sd_restore_rc")
+    rest_rrc  = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（0=OK；0xFFFFFFFF=未执行）
     rest_mis  = rd1("g_sd_restore_mis")
     wr_cyc    = rd1("g_sd_wr_cyc")
     rd_cyc    = rd1("g_sd_rd_cyc")
@@ -175,8 +181,9 @@ def run_once():
     print("② 8 扇区 %d B   写rc=%d 读rc=%d            失配 %d 字节   判据 0   %s"
           % (MULTI_BYTES, (write_rc >> 8) & 0xFF, (read_rc >> 8) & 0xFF, mis2,
              "OK" if mis2 == 0 else "FAIL"))
-    print("③ 原内容恢复      恢复rc=%d                    失配 %d 字节   判据 0   %s"
-          % (rest_rc, rest_mis, "OK" if rest_mis == 0 else "FAIL"))
+    print("③ 原内容恢复      写回rc=%d 读回rc=%d           失配 %d 字节   判据 全0   %s"
+          % (rest_rc, rest_rrc, rest_mis,
+             "OK" if not sd_safety.restore_bad(rest_rc, rest_rrc, rest_mis) else "FAIL"))
     print("")
     print("失败现场（成功时全为 0 / OK）：")
     print("  HAL 返回码=%s  ErrorCode=0x%08X  重试 %d 次  停在步骤：%s"
@@ -197,17 +204,21 @@ def run_once():
         print("[FAIL] 卡没识别（init_rc=%d，容量 %d MB）" % (init_rc, cap_mb))
         return 1
 
-    # 2026-12-27 审计 P1：恢复失败优先于数据失配；备份失败/哨兵不得判通过。
-    v = sd_safety.verdict_rc(
+    # 2026-12-27 审计 P1（六审）：恢复失败优先于数据失配；备份失败/哨兵不得判通过。
+    # 2026-12-27 审计 P1（七审）：恢复判定统一走 sd_safety.stage_verdict，写回/读回/
+    # 失配三者全查；0xFFFFFFFF 哨兵仅用于"数据未完成"或"恢复未执行"，读回失败
+    # （mis 被固件记哨兵）按恢复失败判，不再被误归为"未完成"。
+    v = sd_safety.stage_verdict(
         backup_rc=bak_rc,
-        sentinel=(mis1 == 0xFFFFFFFF or mis2 == 0xFFFFFFFF or rest_mis == 0xFFFFFFFF),
-        restore_bad=(rest_mis != 0 or rest_rc != 0),
+        restore_write_rc=rest_rc, restore_read_rc=rest_rrc, restore_mis=rest_mis,
         data_bad=(mis1 != 0 or mis2 != 0),
+        data_sentinel=(mis1 == 0xFFFFFFFF or mis2 == 0xFFFFFFFF),
         restore_rc=3, data_rc=2)
 
     if v == 3:
         print("")
-        print("[FAIL] 原内容恢复失败（rc=%d，失配 %d 字节）" % (rest_rc, rest_mis))
+        print("[FAIL] 原内容恢复失败（写回 rc=%d，读回 rc=%d，失配 %d 字节）"
+              % (rest_rc, rest_rrc, rest_mis))
         print("       ⚠ 扇区 %d 起的 %d 个扇区内容可能已被改写！" % (sector, NSEC))
         print("       ⚠ 不要复位、不要继续执行任何测试（下一轮会把损坏内容读进 s_bak 覆盖原始备份）；")
         print("       ⚠ 立即用 SWD 把 SRAM 中的 s_bak（g_sd_bak_addr 指向区）导出到电脑，")
@@ -219,6 +230,9 @@ def run_once():
         if bak_rc != 0:
             print("[FAIL] 备份原内容失败（g_sd_bak_rc=%d）：本轮未做写读测试，旧诊断量不可信。" % bak_rc)
             print("       卡状态/供电/接触未确认前不要重跑。")
+        elif sd_safety.restore_pending(rest_rc, rest_rrc):
+            print("[FAIL] 台架未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵）："
+                  "不得判通过，先 probe-rs reset 后重跑。")
         else:
             print("[FAIL] 台架未完成（诊断量仍为 0xFFFFFFFF 哨兵）：不得判通过，先 probe-rs reset 后重跑。")
         return 1

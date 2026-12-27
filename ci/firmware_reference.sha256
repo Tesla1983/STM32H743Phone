@@ -2598,5 +2598,17 @@
 #   tools/dma_check.py + dma_check_host_test.py：判定前置校验 case/rc/哨兵，
 #     宿主单测 8 项（含首轮成功+次轮传输失败不沿用旧值）；明确 FORCEWT 证明范围。
 #   零新增 DTCM .bss 变量（heap0 37,112 B 不变）；r16-freeze 标签保持原快照。
-849999c4eb850810215bddf253b144cda4f01e7b4c0c79183d71d8c1885a996d  ymgui-h743.bin
-38bffdbbe4ff02a140dcbf85c74be0d5cb3ea691a1e5d9d6febfe59918b7ff02  ymgui-h743.elf
+#
+# 【2026-12-27 七次更新：SD 恢复验证闭环（有意为之的功能改动，规则 a）】
+#   src/sd_card.c/.h：新增 g_sd_restore_read_rc（放 .bss_sram2，不占 DTCM heap0；
+#     sd_card_init() 显式置 0xFFFFFFFF 未执行哨兵）；run_restore() 记录恢复后读回
+#     返回码，读回失败时 g_sd_restore_mis 记 0xFFFFFFFF 哨兵（防止 s_bak 全 0 时
+#     mis==0 假通过）；读回成功才计算失配字节数。
+#   tools/sd_safety.py：新增 restore_pending()/restore_bad()/stage_verdict()——
+#     写回 rc / 读回 rc / 失配 三者全查，三阶段统一判定；
+#     sd_check.py、sd_dma_check.py（含 --hs 高速组补齐 restore_rc/restore_read_rc/bak_rc）、
+#     sd_restore.py 均改用统一规则；sd_safety_host_test.py 扩到 33 项。
+#   资源：FLASH 1,736,952 B（82.82%，+32 B）；heap0 37,112 B 不变；SRAM2 +8 B。
+#   r16-freeze 标签仍指向 b73e3bc 原快照，未移动。
+e85d051a054f2b9fa6bf99c34abf568afefa327b58050c99f89c34db71291874  ymgui-h743.bin
+e43fd718811af2036590a96664fb131074773edb5ae5d807f209b10f1285d070  ymgui-h743.elf

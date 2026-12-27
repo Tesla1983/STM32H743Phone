@@ -39,7 +39,9 @@
     2   IDMA 或轮询基线数据通路失配（写进去的读回来不一致）
     3   L3 没生效（IDMA 写后 CPU 仍读到哨兵）—— 最危险的一类：静默损坏
     4   原内容恢复失败 —— **最优先判定**（含轮询基线/IDMA/高速组；不被 2/3 掩盖）；
-       基线恢复失败立即中止、不进入 IDMA；--repeat 下立即中止（禁止覆盖 s_bak）
+       写回 rc、**读回 rc**、读回失配 三者任一异常都算恢复失败（2026-12-27 审计 P1：
+       读回失败时 s_bak 全 0 会得出 mis==0，故必须独立判读回返回码）；
+       基线/IDMA 恢复失败立即中止、不进入下一阶段；--repeat 下立即中止（禁止覆盖 s_bak）
     5   --repeat 下存在失败轮次
 """
 import sys
@@ -53,10 +55,12 @@ NSEC = 8
 SECTOR_BYTES = 512
 MULTI_BYTES = NSEC * SECTOR_BYTES
 CPU_HZ = 400e6
+SENTINEL = sd_safety.SENTINEL
 
 VARS = [
     "g_sd_test", "g_sd_state", "g_sd_init_rc", "g_sd_clk_div", "g_sd_sector",
-    "g_sd_mis2", "g_sd_restore_rc", "g_sd_restore_mis",
+    "g_sd_mis2", "g_sd_bak_rc", "g_sd_restore_rc", "g_sd_restore_read_rc",
+    "g_sd_restore_mis",
     "g_sd_wr_cyc", "g_sd_rd_cyc", "g_sd_hwfc", "g_sd_retry", "g_sd_step",
     # L2-4 新增
     "g_sd_dma_wr_cyc", "g_sd_dma_rd_cyc", "g_sd_dma_mis", "g_sd_dma_stale",
@@ -181,21 +185,24 @@ def run_once(with_hs):
     base_wr, base_rd = rd1("g_sd_wr_cyc"), rd1("g_sd_rd_cyc")
     base_mis, base_rest = rd1("g_sd_mis2"), rd1("g_sd_restore_mis")
     base_restr = rd1("g_sd_restore_rc")
+    base_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
     base_bak   = rd1("g_sd_bak_rc")
 
     # 2026-12-27 审计 P1：轮询基线结果必须先判定（尤其恢复失败）——
     # 绝不能带着未恢复的卡直接进 IDMA（IDMA 阶段会重读扇区覆盖 s_bak）。
-    bv = sd_safety.verdict_rc(
+    # 七审 P1：恢复判定统一交给 sd_safety.stage_verdict（写回/读回/失配三者全查）。
+    bv = sd_safety.stage_verdict(
         backup_rc=base_bak,
-        sentinel=(base_mis == 0xFFFFFFFF or base_rest == 0xFFFFFFFF),
-        restore_bad=(base_rest != 0 or base_restr != 0),
+        restore_write_rc=base_restr, restore_read_rc=base_restread,
+        restore_mis=base_rest,
         data_bad=(base_mis != 0),
+        data_sentinel=(base_mis == SENTINEL),
         restore_rc=4, data_rc=2)
     if bv != 0:
         print("")
         if bv == 4:
-            print("[FAIL] 轮询基线阶段原内容恢复失败（rc=%d，失配 %d 字节）"
-                  % (base_restr, base_rest))
+            print("[FAIL] 轮询基线阶段原内容恢复失败（写回 rc=%d，读回 rc=%d，失配 %d 字节）"
+                  % (base_restr, base_restread, base_rest))
             print("       ⚠ 已中止，不进入 IDMA 阶段（否则会重读损坏扇区覆盖 s_bak）。")
             print("       ⚠ 不要复位、不要继续执行任何测试；立即用 SWD 把 s_bak 导出到电脑，")
             print("         再执行 python tools/sd_restore.py。")
@@ -203,6 +210,8 @@ def run_once(with_hs):
         if bv == 1:
             if base_bak != 0:
                 print("[FAIL] 轮询基线备份原内容失败（g_sd_bak_rc=%d），不进入 IDMA。" % base_bak)
+            elif sd_safety.restore_pending(base_restr, base_restread):
+                print("[FAIL] 轮询基线未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
             else:
                 print("[FAIL] 轮询基线未完成（诊断量仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
             return 1
@@ -223,8 +232,10 @@ def run_once(with_hs):
     dma_stale = rd1("g_sd_dma_stale")
     dma_base  = rd1("g_sd_dma_stale_base")
     # 真正判定"陈旧"的是 stale 相对基线的**增量**：图案里天然就有 ≈4096/256=16 个
-    # 字节等于哨兵 0x5A，直接判 stale==0 一定会误报。
-    dma_xstale = dma_stale - dma_base if dma_stale != 0xFFFFFFFF else 0xFFFFFFFF
+    # 字节等于哨兵 0x5A，直接判 stale==0 一定会误报。任一为 0xFFFFFFFF 哨兵时
+    # 增量也不可算（否则 0xFFFFFFFF-0xFFFFFFFF=0 会被当成通过），一律记哨兵。
+    dma_xstale = (dma_stale - dma_base
+                  if dma_stale != SENTINEL and dma_base != SENTINEL else SENTINEL)
     dma_irq   = rd1("g_sd_dma_irq")
     dma_wrcb  = rd1("g_sd_dma_wrcplt")
     dma_rdcb  = rd1("g_sd_dma_rdcplt")
@@ -234,10 +245,39 @@ def run_once(with_hs):
     dma_err   = rd1("g_sd_dma_errcode")
     dma_rest  = rd1("g_sd_restore_mis")
     dma_restr = rd1("g_sd_restore_rc")
+    dma_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
     dma_bak   = rd1("g_sd_bak_rc")
     dma_clk   = rd1("g_sd_dma_clkdiv")
     buf_addr  = rd1("g_sd_dma_buf_addr")
     sector    = rd1("g_sd_sector")
+
+    # 七审 P1：IDMA 阶段恢复/备份/未完成判定 —— 不通过立即中止，**不进入高速组**
+    # （恢复失败时再跑高速组会重读损坏扇区覆盖 s_bak，与轮询基线同一原则）。
+    bv = sd_safety.stage_verdict(
+        backup_rc=dma_bak,
+        restore_write_rc=dma_restr, restore_read_rc=dma_restread,
+        restore_mis=dma_rest,
+        data_bad=(dma_mis != 0),
+        data_sentinel=(dma_mis == SENTINEL),
+        restore_rc=4, data_rc=2)
+    if bv == 4:
+        print("")
+        print("[FAIL] IDMA 阶段原内容恢复失败（写回 rc=%d，读回 rc=%d，失配 %d 字节）"
+              % (dma_restr, dma_restread, dma_rest))
+        print("       ⚠ 扇区 %d 起的 %d 个扇区可能已被改写！" % (sector, NSEC))
+        print("       ⚠ 已中止，不进入高速组；不要复位、不要继续执行任何测试。")
+        print("       ⚠ 立即用 SWD 把 s_bak 导出到电脑，再执行 python tools/sd_restore.py。")
+        return 4
+    if bv == 1:
+        print("")
+        if dma_bak != 0:
+            print("[FAIL] IDMA 阶段备份原内容失败（g_sd_bak_rc=%d），不进入高速组。" % dma_bak)
+        elif sd_safety.restore_pending(dma_restr, dma_restread):
+            print("[FAIL] IDMA 阶段未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入高速组。")
+        else:
+            print("[FAIL] IDMA 阶段未完成（诊断量仍为 0xFFFFFFFF 哨兵），不进入高速组。")
+        print("       不得判通过：先 probe-rs reset 后重跑。")
+        return 1
 
     # ---- C. IDMA @50MHz（可选）----
     hs = None
@@ -247,15 +287,29 @@ def run_once(with_hs):
             print("[FAIL] 高速用例没跑完（g_sd_state=%d）" % st)
             return 1
         _stale = rd1("g_sd_dma_stale")
+        _base = rd1("g_sd_dma_stale_base")
         hs = dict(
             wr=rd1("g_sd_dma_wr_cyc"), rd=rd1("g_sd_dma_rd_cyc"),
-            mis=rd1("g_sd_dma_mis"), stale=_stale, base=rd1("g_sd_dma_stale_base"),
-            xstale=_stale - rd1("g_sd_dma_stale_base"),
+            mis=rd1("g_sd_dma_mis"), stale=_stale, base=_base,
+            xstale=(_stale - _base
+                    if _stale != SENTINEL and _base != SENTINEL else SENTINEL),
             mode=rd1("g_sd_speed_mode"), clk=rd1("g_sd_dma_clkdiv"),
-            rest=rd1("g_sd_restore_mis"), irq=rd1("g_sd_dma_irq"),
+            # 七审 P1：高速组必须和 IDMA 组一样读全恢复三元组 + 备份返回码
+            rest=rd1("g_sd_restore_mis"), restr=rd1("g_sd_restore_rc"),
+            restread=rd1("g_sd_restore_read_rc"), bak=rd1("g_sd_bak_rc"),
+            irq=rd1("g_sd_dma_irq"),
             hal=rd1("g_sd_dma_hal_rc"), sta=rd1("g_sd_dma_sta"),
             err=rd1("g_sd_dma_errcode"),
         )
+        hv = sd_safety.stage_verdict(
+            backup_rc=hs["bak"],
+            restore_write_rc=hs["restr"], restore_read_rc=hs["restread"],
+            restore_mis=hs["rest"],
+            data_bad=(hs["mis"] != 0 or hs["xstale"] != 0),
+            data_sentinel=(hs["mis"] == SENTINEL),
+            restore_rc=4, data_rc=2)
+    else:
+        hv = None
 
     # ================= 报告 =================
     print("")
@@ -287,11 +341,13 @@ def run_once(with_hs):
     print("         （先把读缓冲填 0x5A 并读一遍，再让 IDMA 改写；基线 = 图案里本来就有的"
           " 0x5A 字节数，约 4096/256≈16。\n"
           "          超出基线才说明 CPU 读到的是 cache 里的旧副本）")
-    print("【判据】原内容恢复失配 %d 字节（判据 0）  %s"
-          % (dma_rest, "OK" if dma_rest == 0 else "FAIL"))
+    print("【判据】原内容恢复 写回rc=%d 读回rc=%d 失配 %d 字节（判据: 三者全 0）  %s"
+          % (dma_restr, dma_restread, dma_rest,
+             "OK" if not sd_safety.restore_bad(dma_restr, dma_restread, dma_rest) else "FAIL"))
     if with_hs and hs:
-        print("【判据】高速组：失配 %d  哨兵 %d−基线 %d=%d  恢复失配 %d  速度=%s"
-              % (hs["mis"], hs["stale"], hs["base"], hs["xstale"], hs["rest"],
+        print("【判据】高速组：失配 %d  哨兵 %d−基线 %d=%d  恢复 写回rc=%d 读回rc=%d 失配 %d  速度=%s"
+              % (hs["mis"], hs["stale"], hs["base"], hs["xstale"],
+                 hs["restr"], hs["restread"], hs["rest"],
                  SPEED_MODE.get(hs["mode"], "?")))
     print("")
     print("失败现场（成功时全 0 / OK）：")
@@ -310,22 +366,27 @@ def run_once(with_hs):
     show_snap("post", post)
 
     # ================= 判定 =================
-    # 2026-12-27 审计 P1：恢复失败最优先（含高速组 hs["rest"]）——不得被失配/中断码掩盖
-    if dma_rest != 0 or dma_restr != 0 or (hs is not None and hs["rest"] != 0):
+    # 2026-12-27 审计 P1（七审）：恢复失败（写回 rc / 读回 rc / 失配 任一非 0）最优先，
+    # 三个阶段（轮询基线 / IDMA / 高速组）都必须用同一条规则查。
+    # 基线、IDMA 阶段已在上方读取后立即判定并中止（不进入下一阶段、不覆盖 s_bak）；
+    # 此处处理高速组，且 hv 的恢复失败(4)只能在这里出现。
+    if hv == 4:
         print("")
-        print("[FAIL] 原内容恢复失败（IDMA rc=%d，失配 %d 字节%s）"
-              % (dma_restr, dma_rest,
-                 "，高速组恢复失配 %d" % hs["rest"] if hs is not None and hs["rest"] != 0 else ""))
+        print("[FAIL] 高速组原内容恢复失败（写回 rc=%d，读回 rc=%d，失配 %d 字节）"
+              % (hs["restr"], hs["restread"], hs["rest"]))
         print("       ⚠ 扇区 %d 起的 %d 个扇区可能已被改写！" % (sector, NSEC))
         print("       ⚠ 不要复位、不要继续执行任何测试（下一轮会重读已损坏扇区覆盖 s_bak）；")
         print("       ⚠ 立即用 SWD 把 s_bak 导出到电脑，再执行 python tools/sd_restore.py。")
         return 4
 
-    # 备份失败 / 未完成哨兵 ⇒ 本轮结果无效（固件提前 state=2 时诊断量可能残留旧值）
-    if dma_bak != 0 or dma_mis == 0xFFFFFFFF or dma_rest == 0xFFFFFFFF:
+    if hv == 1:
         print("")
-        print("[FAIL] IDMA 阶段未完成或备份失败（bak_rc=%d mis=%d rest=%d 含哨兵/非零）"
-              % (dma_bak, dma_mis, dma_rest))
+        if hs["bak"] != 0:
+            print("[FAIL] 高速组备份原内容失败（g_sd_bak_rc=%d），本轮无效。" % hs["bak"])
+        elif sd_safety.restore_pending(hs["restr"], hs["restread"]):
+            print("[FAIL] 高速组未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），本轮无效。")
+        else:
+            print("[FAIL] 高速组未完成（诊断量仍为 0xFFFFFFFF 哨兵），本轮无效。")
         print("       不得判通过：先 probe-rs reset 后重跑。")
         return 1
 
@@ -354,10 +415,10 @@ def run_once(with_hs):
               % (CARD_RC.get(dma_hal, "0x%08X" % dma_hal), dma_err, dma_sta))
         return 2
 
-    if with_hs and hs and (hs["mis"] != 0 or hs["xstale"] != 0 or hs["rest"] != 0):
+    if hv not in (None, 0):
         print("")
-        print("[FAIL] 高速（50MHz）组未全过：失配 %d / 哨兵超基线 %d / 恢复 %d"
-              % (hs["mis"], hs["xstale"], hs["rest"]))
+        print("[FAIL] 高速（50MHz）组未全过：失配 %d / 哨兵超基线 %d / 恢复 写回rc=%d 读回rc=%d 失配 %d"
+              % (hs["mis"], hs["xstale"], hs["restr"], hs["restread"], hs["rest"]))
         print("       固件在用例结束时已把总线退回默认 25MHz，不影响后续功能。")
         return 2
 

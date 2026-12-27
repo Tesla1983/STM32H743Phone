@@ -2,18 +2,43 @@
 # -*- coding: utf-8 -*-
 """SD 验收脚本的数据保护判定纯函数（无探针/硬件依赖，供宿主单测直接导入）。
 
-2026-12-27 审计 P1：原脚本先判数据失配、后判原内容恢复失败，且 --repeat
+2026-12-27 审计 P1（六审）：原脚本先判数据失配、后判原内容恢复失败，且 --repeat
 遇失败仍继续下一轮 —— 一旦恢复失败，下一轮会把已损坏的扇区重新读进 s_bak
 覆盖原始备份。另外固件 run_bench() 备份失败会提前 state=2 返回而残留旧诊断量，
 脚本若不检查 bak_rc/哨兵就可能把旧值 0 当成 PASS。
 
+2026-12-27 审计 P1（七审）：固件 run_restore() 丢弃了**读回**操作的返回码，
+若 s_bak 恰为全 0（格式化过的卡尾部扇区常见）且读回失败，s_rd 仍是 memset
+后的全 0 ⇒ 失配数 0 ⇒ 假通过。恢复判定必须同时看三个量：
+  · 写回返回码 g_sd_restore_rc
+  · 读回返回码 g_sd_restore_read_rc（固件读回失败时把 g_sd_restore_mis 记哨兵）
+  · 失配字节数 g_sd_restore_mis
+且轮询基线 / IDMA / 高速(--hs) 三个阶段都必须用同一条规则。
+
 规则（唯一真相）：
-  1. 备份失败（bak_rc!=0）或关键诊断量仍为 0xFFFFFFFF 哨兵 → rc=1（不可判通过）；
-  2. 原内容恢复失败 → 优先于数据失配返回恢复失败码（3=轮询 / 4=IDMA），
-     且该轮之后绝不继续（禁止覆盖 s_bak）；
+  1. 备份失败（bak_rc!=0）、数据诊断量仍为 0xFFFFFFFF 哨兵、或恢复步骤根本没执行
+     （恢复写/读返回码仍为 0xFFFFFFFF）→ rc=1（不可判通过）；
+  2. 原内容恢复失败（写回 rc != 0 或 读回 rc != 0 或 失配 != 0）→ 优先于数据失配
+     返回恢复失败码（3=轮询 / 4=IDMA），且该轮之后绝不继续（禁止覆盖 s_bak）；
   3. 仅数据失配 → data_rc（2）；
   4. 全 0 → 0。
 """
+
+SENTINEL = 0xFFFFFFFF
+
+
+def restore_pending(write_rc, read_rc):
+    """恢复步骤是否根本没执行（写回或读回返回码仍是"未执行"哨兵 0xFFFFFFFF）。"""
+    return write_rc == SENTINEL or read_rc == SENTINEL
+
+
+def restore_bad(write_rc, read_rc, mis):
+    """原内容恢复是否失败：写回失败 / 读回失败 / 读回内容失配 任一成立即失败。
+
+    ★关键边界（七审 P1）：读回失败时 mis 可能为 0（s_bak 全 0 且 s_rd 被 memset），
+      因此绝不能只用 mis 判定 —— 必须独立检查 read_rc。
+    """
+    return write_rc != 0 or read_rc != 0 or mis != 0
 
 
 def verdict_rc(backup_rc=0, sentinel=False, restore_bad=False, data_bad=False,
@@ -26,6 +51,23 @@ def verdict_rc(backup_rc=0, sentinel=False, restore_bad=False, data_bad=False,
     if data_bad:
         return data_rc
     return 0
+
+
+def stage_verdict(backup_rc, restore_write_rc, restore_read_rc, restore_mis,
+                  data_bad=False, data_sentinel=False,
+                  restore_rc=3, data_rc=2):
+    """单个测试阶段（轮询基线 / IDMA / 高速组）的统一判定（纯函数）。
+
+    把固件恢复三元组映射为退出码：1=备份失败或未完成；restore_rc=恢复失败
+    （写回/读回/失配任一非 0，优先于数据失配）；data_rc=仅数据失配；0=通过。
+    data_sentinel 只表示**数据**诊断量是否仍为 0xFFFFFFFF（恢复的未执行由
+    restore_pending 单独判断，读回失败时 mis=0xFFFFFFFF 属"失败"而非"未完成"）。
+    """
+    return verdict_rc(
+        backup_rc=backup_rc,
+        sentinel=(data_sentinel or restore_pending(restore_write_rc, restore_read_rc)),
+        restore_bad=restore_bad(restore_write_rc, restore_read_rc, restore_mis),
+        data_bad=data_bad, restore_rc=restore_rc, data_rc=data_rc)
 
 
 def run_repeat(n, run_once, stop_codes=(1, 3)):

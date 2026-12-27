@@ -68,7 +68,14 @@ extern volatile uint32_t g_sd_read_rc;     /* 读回 返回值 */
 extern volatile uint32_t g_sd_mis1;        /* 用例① 单扇区：失配**字节数**（判据 = 0） */
 extern volatile uint32_t g_sd_mis2;        /* 用例② 8 扇区：失配**字节数**（判据 = 0） */
 extern volatile uint32_t g_sd_restore_rc;  /* 恢复：把原内容写回 返回值 */
-extern volatile uint32_t g_sd_restore_mis; /* 恢复后读回与原内容比对：失配字节数（判据 = 0） */
+extern volatile uint32_t g_sd_restore_read_rc;
+                                           /* 恢复后读回 返回值（0=OK；0xFFFFFFFF=未执行）。
+                                            * 2026-12-27 审计 P1：读回失败时 s_rd 仍是 memset 后的
+                                            * 全 0，若 s_bak 恰为全 0 会算出 mis=0 假通过
+                                            * ⇒ 必须单独记录读回返回码并参与判定。
+                                            * 放 .bss_sram2（不占 DTCM heap0）。 */
+extern volatile uint32_t g_sd_restore_mis; /* 恢复后读回与原内容比对：失配字节数（判据 = 0；
+                                            * ★读回失败时记 0xFFFFFFFF 哨兵，不得当 0 读） */
 
 extern volatile uint32_t g_sd_wr_cyc;      /* 用例② 写 8 扇区的 DWT 周期数 */
 extern volatile uint32_t g_sd_rd_cyc;      /* 用例② 读 8 扇区的 DWT 周期数 */
