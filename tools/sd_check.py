@@ -21,15 +21,17 @@
 退出码
 ------
     0   四项全过（--repeat N 时要求 N 轮全过）
-    1   前置不满足 / 参数错误（--repeat 需 >=1 整数；未知参数一律非零退出）
+    1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
     2   数据通路失配（② 或 ③ 非 0）—— SDMMC 配置有问题
-    3   恢复失败（④ 非 0）—— 卡内容被改动，需人工检查该扇区
+    3   原内容恢复失败（④ 非 0）—— **最优先判定**（不再被 2 掩盖）；卡内容可能
+       已被改写，立即中止 --repeat 后续轮次（禁止重读损坏扇区覆盖 s_bak）
 """
 import sys
 import time
 
 sys.path.insert(0, "tools")
 import bench
+import sd_safety
 
 # 与 src/sd_card.c 的 SD_BENCH_NSEC 保持一致
 NSEC = 8
@@ -195,7 +197,33 @@ def run_once():
         print("[FAIL] 卡没识别（init_rc=%d，容量 %d MB）" % (init_rc, cap_mb))
         return 1
 
-    if mis1 != 0 or mis2 != 0:
+    # 2026-12-27 审计 P1：恢复失败优先于数据失配；备份失败/哨兵不得判通过。
+    v = sd_safety.verdict_rc(
+        backup_rc=bak_rc,
+        sentinel=(mis1 == 0xFFFFFFFF or mis2 == 0xFFFFFFFF or rest_mis == 0xFFFFFFFF),
+        restore_bad=(rest_mis != 0 or rest_rc != 0),
+        data_bad=(mis1 != 0 or mis2 != 0),
+        restore_rc=3, data_rc=2)
+
+    if v == 3:
+        print("")
+        print("[FAIL] 原内容恢复失败（rc=%d，失配 %d 字节）" % (rest_rc, rest_mis))
+        print("       ⚠ 扇区 %d 起的 %d 个扇区内容可能已被改写！" % (sector, NSEC))
+        print("       ⚠ 不要复位、不要继续执行任何测试（下一轮会把损坏内容读进 s_bak 覆盖原始备份）；")
+        print("       ⚠ 立即用 SWD 把 SRAM 中的 s_bak（g_sd_bak_addr 指向区）导出到电脑，")
+        print("         再执行 python tools/sd_restore.py 恢复。")
+        return 3
+
+    if v == 1:
+        print("")
+        if bak_rc != 0:
+            print("[FAIL] 备份原内容失败（g_sd_bak_rc=%d）：本轮未做写读测试，旧诊断量不可信。" % bak_rc)
+            print("       卡状态/供电/接触未确认前不要重跑。")
+        else:
+            print("[FAIL] 台架未完成（诊断量仍为 0xFFFFFFFF 哨兵）：不得判通过，先 probe-rs reset 后重跑。")
+        return 1
+
+    if v == 2:
         print("")
         print("[FAIL] 写→读比对失配（单扇区 %d 字节 / 多扇区 %d 字节）" % (mis1, mis2))
         print("       数据通路有问题。下一步按下列顺序排查：")
@@ -203,15 +231,6 @@ def run_once():
         print("       2. 失配恒为某固定值 ⇒ 卡没真写进去（写保护 / 状态未等 TRANSFER）；")
         print("       3. 先跑 python tools/dma_check.py 确认内存侧没问题，再怀疑 SDMMC。")
         return 2
-
-    if rest_mis != 0 or rest_rc != 0:
-        print("")
-        print("[FAIL] 原内容恢复失败（rc=%d，失配 %d 字节）" % (rest_rc, rest_mis))
-        print("       ⚠ 扇区 %d 起的 %d 个扇区内容可能已被改写，请人工检查！"
-              % (sector, NSEC))
-        print("       还原办法：内存备份还在（未复位）就直接 python tools/sd_restore.py；")
-        print("       若已复位，用先前抢救出来的 build/sd_bss_sd.bin 同样走 sd_restore.py。")
-        return 3
 
     print("")
     print("[PASS] TF 卡数据通路打通，四项判据全过：")
@@ -243,22 +262,25 @@ def main():
         print("       用法：python tools/sd_check.py [--repeat N]（N 为 >=1 的整数）")
         return 1
 
-    fails = 0
-    for i in range(n):
+    def _one(i):
         if n > 1:
             print("")
             print("===================== 第 %d / %d 轮 =====================" % (i + 1, n))
-        rc = run_once()
-        if rc != 0:
-            fails += 1
-            print("       → 本轮退出码 %d" % rc)
+        r = run_once()
+        if r != 0:
+            print("       → 本轮退出码 %d" % r)
+        return r
 
-    if n > 1:
+    # 恢复失败(3)/前置失败(1) 立即中止后续轮次 —— 防止下一轮覆盖 s_bak
+    rc, done, fails = sd_safety.run_repeat(n, _one, stop_codes=(1, 3))
+    if n > 1 or done > 1:
         print("")
         print("===================== 汇总 =====================")
         print("共 %d 轮，失败 %d 轮 ⇒ %s"
-              % (n, fails, "全部通过" if fails == 0 else "存在间歇失败，见上方失败现场"))
-    return 0 if fails == 0 else 5
+              % (done, fails, "全部通过" if fails == 0 else "存在间歇失败，见上方失败现场"))
+        if done < n:
+            print("⚠ 已提前中止（第 %d 轮退出码 %d）——不得继续下一轮，先处理原数据/前置问题" % (done, rc))
+    return rc
 
 
 if __name__ == "__main__":

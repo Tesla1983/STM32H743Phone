@@ -35,10 +35,11 @@
 退出码
 ------
     0   全部通过（--repeat N 时要求 N 轮全过）
-    1   前置不满足 / 参数错误（--repeat 需 >=1 整数；未知参数一律非零退出）
-    2   IDMA 数据通路失配（写进去的读回来不一致）
+    1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
+    2   IDMA 或轮询基线数据通路失配（写进去的读回来不一致）
     3   L3 没生效（IDMA 写后 CPU 仍读到哨兵）—— 最危险的一类：静默损坏
-    4   原内容恢复失败 —— 卡上数据可能被改写，需人工检查
+    4   原内容恢复失败 —— **最优先判定**（含轮询基线/IDMA/高速组；不被 2/3 掩盖）；
+       基线恢复失败立即中止、不进入 IDMA；--repeat 下立即中止（禁止覆盖 s_bak）
     5   --repeat 下存在失败轮次
 """
 import sys
@@ -46,6 +47,7 @@ import time
 
 sys.path.insert(0, "tools")
 import bench
+import sd_safety
 
 NSEC = 8
 SECTOR_BYTES = 512
@@ -178,6 +180,34 @@ def run_once(with_hs):
         return 1
     base_wr, base_rd = rd1("g_sd_wr_cyc"), rd1("g_sd_rd_cyc")
     base_mis, base_rest = rd1("g_sd_mis2"), rd1("g_sd_restore_mis")
+    base_restr = rd1("g_sd_restore_rc")
+    base_bak   = rd1("g_sd_bak_rc")
+
+    # 2026-12-27 审计 P1：轮询基线结果必须先判定（尤其恢复失败）——
+    # 绝不能带着未恢复的卡直接进 IDMA（IDMA 阶段会重读扇区覆盖 s_bak）。
+    bv = sd_safety.verdict_rc(
+        backup_rc=base_bak,
+        sentinel=(base_mis == 0xFFFFFFFF or base_rest == 0xFFFFFFFF),
+        restore_bad=(base_rest != 0 or base_restr != 0),
+        data_bad=(base_mis != 0),
+        restore_rc=4, data_rc=2)
+    if bv != 0:
+        print("")
+        if bv == 4:
+            print("[FAIL] 轮询基线阶段原内容恢复失败（rc=%d，失配 %d 字节）"
+                  % (base_restr, base_rest))
+            print("       ⚠ 已中止，不进入 IDMA 阶段（否则会重读损坏扇区覆盖 s_bak）。")
+            print("       ⚠ 不要复位、不要继续执行任何测试；立即用 SWD 把 s_bak 导出到电脑，")
+            print("         再执行 python tools/sd_restore.py。")
+            return 4
+        if bv == 1:
+            if base_bak != 0:
+                print("[FAIL] 轮询基线备份原内容失败（g_sd_bak_rc=%d），不进入 IDMA。" % base_bak)
+            else:
+                print("[FAIL] 轮询基线未完成（诊断量仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
+            return 1
+        print("[FAIL] 轮询基线写→读失配 %d 字节，不进入 IDMA。" % base_mis)
+        return 2
 
     # ---- B. IDMA @25MHz ----
     bench.wr("g_sd_dma_irq", [0])
@@ -204,6 +234,7 @@ def run_once(with_hs):
     dma_err   = rd1("g_sd_dma_errcode")
     dma_rest  = rd1("g_sd_restore_mis")
     dma_restr = rd1("g_sd_restore_rc")
+    dma_bak   = rd1("g_sd_bak_rc")
     dma_clk   = rd1("g_sd_dma_clkdiv")
     buf_addr  = rd1("g_sd_dma_buf_addr")
     sector    = rd1("g_sd_sector")
@@ -279,6 +310,25 @@ def run_once(with_hs):
     show_snap("post", post)
 
     # ================= 判定 =================
+    # 2026-12-27 审计 P1：恢复失败最优先（含高速组 hs["rest"]）——不得被失配/中断码掩盖
+    if dma_rest != 0 or dma_restr != 0 or (hs is not None and hs["rest"] != 0):
+        print("")
+        print("[FAIL] 原内容恢复失败（IDMA rc=%d，失配 %d 字节%s）"
+              % (dma_restr, dma_rest,
+                 "，高速组恢复失配 %d" % hs["rest"] if hs is not None and hs["rest"] != 0 else ""))
+        print("       ⚠ 扇区 %d 起的 %d 个扇区可能已被改写！" % (sector, NSEC))
+        print("       ⚠ 不要复位、不要继续执行任何测试（下一轮会重读已损坏扇区覆盖 s_bak）；")
+        print("       ⚠ 立即用 SWD 把 s_bak 导出到电脑，再执行 python tools/sd_restore.py。")
+        return 4
+
+    # 备份失败 / 未完成哨兵 ⇒ 本轮结果无效（固件提前 state=2 时诊断量可能残留旧值）
+    if dma_bak != 0 or dma_mis == 0xFFFFFFFF or dma_rest == 0xFFFFFFFF:
+        print("")
+        print("[FAIL] IDMA 阶段未完成或备份失败（bak_rc=%d mis=%d rest=%d 含哨兵/非零）"
+              % (dma_bak, dma_mis, dma_rest))
+        print("       不得判通过：先 probe-rs reset 后重跑。")
+        return 1
+
     if dma_irq == 0 or dma_wrcb == 0 or dma_rdcb == 0:
         print("")
         print("[FAIL] 中断链路不通（irq=%d TxCplt=%d RxCplt=%d）。" % (dma_irq, dma_wrcb, dma_rdcb))
@@ -303,13 +353,6 @@ def run_once(with_hs):
         print("       HAL 返回 %s / ErrorCode 0x%08X / STA 0x%08X"
               % (CARD_RC.get(dma_hal, "0x%08X" % dma_hal), dma_err, dma_sta))
         return 2
-
-    if dma_rest != 0 or dma_restr != 0:
-        print("")
-        print("[FAIL] 原内容恢复失败（rc=%d，失配 %d 字节）" % (dma_restr, dma_rest))
-        print("       ⚠ 扇区 %d 起的 %d 个扇区可能已被改写，请人工检查！" % (sector, NSEC))
-        print("       还原办法：python tools/sd_restore.py")
-        return 4
 
     if with_hs and hs and (hs["mis"] != 0 or hs["xstale"] != 0 or hs["rest"] != 0):
         print("")
@@ -341,22 +384,25 @@ def main():
         return 1
     with_hs = "--hs" in sw
 
-    fails = 0
-    for i in range(n):
+    def _one(i):
         if n > 1:
             print("")
             print("===================== 第 %d / %d 轮 =====================" % (i + 1, n))
-        rc = run_once(with_hs)
-        if rc != 0:
-            fails += 1
-            print("       → 本轮退出码 %d" % rc)
+        r = run_once(with_hs)
+        if r != 0:
+            print("       → 本轮退出码 %d" % r)
+        return r
 
-    if n > 1:
+    # 恢复失败(4)/前置失败(1) 立即中止后续轮次 —— 防止下一轮覆盖 s_bak
+    rc, done, fails = sd_safety.run_repeat(n, _one, stop_codes=(1, 4))
+    if n > 1 or done > 1:
         print("")
         print("===================== 汇总 =====================")
         print("共 %d 轮，失败 %d 轮 ⇒ %s"
-              % (n, fails, "全部通过" if fails == 0 else "存在间歇失败，见上方失败现场"))
-    return 0 if fails == 0 else 5
+              % (done, fails, "全部通过" if fails == 0 else "存在间歇失败，见上方失败现场"))
+        if done < n:
+            print("⚠ 已提前中止（第 %d 轮退出码 %d）——不得继续下一轮，先处理原数据/前置问题" % (done, rc))
+    return rc
 
 
 if __name__ == "__main__":
