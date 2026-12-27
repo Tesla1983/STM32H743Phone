@@ -121,3 +121,24 @@ python tools/verify_board_image.py .ci_artifact_ci/ymgui-h743.bin
   必然不一致，所以不参与哈希比对。链接器 map 是给人看的，不是给机器做一致性校验的。
 - **`CMakeLists.txt` 里 `-Wl,-Map=${ROOT}/build/ymgui-h743.map` 写死了 `${ROOT}/build`**，  
   所以 CI 里构建目录必须叫 `build`，改名会让 map 跑到别的地方去（不影响固件内容，但会误导排查）。
+
+## 7. 编译与 CI 警告清单（2026-12-27 建立，独立于固件交付提交）
+
+采集命令：`cmake --build build --target ymgui-bin --clean-first`（Arm GNU Toolchain 14.3.Rel1）。
+全量重建共 **115 行警告、约 27 个唯一位置**，固件哈希 `9a39bf84…` / `12606d69…` 逐字节不变，
+全部为非阻断警告；按审计建议**另立清单**，不与 SD 验收或文档收敛提交混合，
+仅在确认影响实际功能/内存安全/未来构建兼容性时单独修复。
+
+| 类别 | 位置（唯一处数） | 说明与处置建议 |
+|---|---|---|
+| **未定义行为 / 内存安全（需优先单独评估）** | `src/fatfs_port.c:175`（-Wsequence-point）；`src/user_store.c:292`（-Wrestrict） | 前者 `s_wtext[n++] = …(n*7u…)` 同一表达式对 `n` 自增又读取，属 C 未定义行为；后者 `snprintf` 参数 4 可能与目标 `s_svc_jobs` 重叠。建议下个固件基线单独修并做板上回归，不动 R16 冻结基线 |
+| 格式截断（`-Wformat-truncation=`） | `src/audio_rec.c:310/355/356/510/1202`、`src/uart_link.c:1803/1807`、`third_party/YMGUI/project_Demo/phone_shell/apps/music.c:614` | 需核对目标缓冲长度与业务上界；当前未观察到越界，暂不动第三方代码 |
+| 注释 / pragma | `third_party/YMGUI/YMGUI/CONFIG/YMGUI_PubDefine.h:34`（72 次）、`phone_shell_board.h:67`（16 次）、`apps/notes.c:2`、`third_party/SYSTEM/usart/usart.c:34` | 纯注释或 `#pragma import`，无运行影响，不建议为此改第三方代码 |
+| 未使用函数 / 变量 | `phone_shell.c:313/342/2366`、`phone_selftest.inc:78`、`src/stack_wm.c:43`、`src/user_store.c:2304`、`YMGUI_Grid.c:131`、`YMGUI_DrawArc.c:324`、`ime_symbols.h:7` | 清理前需确认非 SWD 诊断/宿主自检依赖 |
+| 其它类型 / 限定符 | `src/uart_link.c:2018`（-Wdiscarded-qualifiers）、`third_party/.../lcd.c:1097/1101/1105/1109`（-Wchar-subscripts） | 低优先级，随对应模块维护时处理 |
+
+**GitHub Actions Node.js 24 迁移评估**：当前 `.github/workflows/firmware-build.yml` 使用
+`actions/checkout@v4`、`actions/cache@v4`、`actions/upload-artifact@v4`（Node.js 20 运行时），
+与审计见到的 Node 20 弃用告警一致。迁移需升级到 Node 24 对应的 Action 主版本并验证
+`ubuntu-latest` runner 与 `espressif/idf:v6.1` 容器作业兼容性；作为**独立 CI 专项提交**评估/执行，
+本轮不动 workflow，避免影响 R16 冻结验收。
