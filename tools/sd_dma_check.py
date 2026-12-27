@@ -317,8 +317,11 @@ def run_once(with_hs):
             print("[FAIL] IDMA 阶段未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入高速组。")
         else:
             print("[FAIL] IDMA 阶段未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），不进入高速组。")
-            print("       " + sd_safety.reset_advice(dma_bak, dma_step))
-            return 1
+        # 十审 P1：bv==1 的**所有**分支都必须打印安全处置并立即返回，
+        # 绝不能落到 C 阶段或最终判定（否则会重读可能已改写的扇区覆盖 s_bak，
+        # 或在其他 IDMA 指标恰为 0 时误判 PASS）。
+        print("       " + sd_safety.reset_advice(dma_bak, dma_step))
+        return 1
 
     # ---- C. IDMA @50MHz（可选）----
     hs = None
