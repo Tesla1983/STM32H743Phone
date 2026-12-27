@@ -2636,7 +2636,7 @@
 #
 # 【2026-12-27 十次更新：录音重命名边界与刷新失败区分 + 流程 Mock（审计十五审 P3）】
 #   src/rec_name.h：rec_sanitize_name 改为先填满 cap-1 再判扩展名（31 字节带
-#     .wav 合法名不再误拒；缺后缀需容下 .WAV+' ' 否则拒绝）；新增
+#     .wav 合法名不再误拒；缺后缀需容下 .WAV+'\0' 否则拒绝）；新增
 #     REC_RN_ERR_REFRESH(-4)、rec_rename_result_hint()、rec_rename_flow()（纯编排，
 #     f_rename/刷新回调注入，固件与宿主 Mock 共用）。
 #   src/audio_rec.c：BoardRec_Rename 改走 rec_rename_flow；rec_list_build 返回
