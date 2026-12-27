@@ -152,7 +152,7 @@ jobs:
         run: python3 tools/sd_args_host_test.py
 
       # SD 数据保护判定（恢复优先 / 恢复失败立即停止重复 / 恢复读回 rc 三阶段全查 /
-      # 备份成功禁止建议复位 / 测试读写返回码纳入判定，纯函数 sd_safety）
+      # 备份三态禁止未知状态建议复位 / 测试读写 rc 与单扇区失配纳入判定，纯函数 sd_safety）
       - name: SD 数据保护宿主单元测试
         run: python3 tools/sd_safety_host_test.py
 
@@ -167,7 +167,7 @@ jobs:
             echo "- 翻译键：\`tools/check_lang_keys.py\` 无缺键（未引用条目仅提示）"
             echo "- DMA 判定单测：\`tools/dma_check_host_test.py\` 10/10 PASS（含 CCR/CACR 读取失败口径，无需板子）"
             echo "- SD 参数单测：\`tools/sd_args_host_test.py\` 5/5 PASS（--repeat 严格唯正整数，无需板子）"
-            echo "- SD 数据保护单测：\`tools/sd_safety_host_test.py\` 43/43 PASS（恢复写回/读回/失配三者全查、备份成功禁止建议复位、测试读写 rc 纳入判定，无需板子）"
+            echo "- SD 数据保护单测：\`tools/sd_safety_host_test.py\` 49/49 PASS（恢复写回/读回/失配三者全查、备份状态未知禁止复位、测试读写 rc 与单扇区失配纳入判定，无需板子）"
             echo "- 脚本：\`host_check/ci_check_host.sh\`（不依赖板子）"
           } >> "$GITHUB_STEP_SUMMARY"
 

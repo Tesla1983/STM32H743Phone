@@ -112,35 +112,50 @@ def run_once():
     time.sleep(1.0)
     b = rd1("g_loop_count")
     if a == b:
-        # 八审 P1：主循环停摆可能是上一次测试中途挂死；此时若备份成功，
-        # s_bak 是卡上原始内容的唯一副本，绝不能建议直接复位。
-        try:
-            _bak = rd1("g_sd_bak_rc")
-        except Exception:
-            _bak = 0xFFFFFFFF
+        # 八/九审 P1：主循环停摆可能是上一次测试中途挂死；备份成功或状态未知
+        # 时 s_bak 可能是原始内容的唯一副本，绝不能建议直接复位。
+        st = sd_safety.read_backup_status(rd1)
         print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）" % a)
-        print("       " + sd_safety.reset_advice(_bak))
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
         return 1
     print("主循环在跑：g_loop_count %d → %d" % (a, b))
 
     # ---- 触发自检 ----
-    bench.wr("g_sd_state", [0])
-    bench.wr("g_sd_test", [1])
+    try:
+        bench.wr("g_sd_state", [0])
+        bench.wr("g_sd_test", [1])
+    except Exception as e:
+        print("[FAIL] SWD 触发自检失败：%s" % e)
+        st = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
+        return 1
 
     # ---- 等跑完：轮询模式下 4KB 写 + 读 + 恢复，几百毫秒量级，给 15 秒 ----
     state = 0
-    for _ in range(150):
-        time.sleep(0.1)
-        state = rd1("g_sd_state")
-        if state != 0:
-            break
+    try:
+        for _ in range(150):
+            time.sleep(0.1)
+            state = rd1("g_sd_state")
+            if state != 0:
+                break
+    except Exception as e:
+        print("[FAIL] SWD 读取 g_sd_state 失败：%s" % e)
+        st = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
+        return 1
     if state == 0:
+        # 九审 P1：15 秒超时与卡初始化失败分支同样统一走安全处置，
+        # 不因"还没跑完"就默认可以复位。
         print("[FAIL] 自检 15 秒内没跑完（g_sd_state 仍为 0）—— 卡可能卡在忙状态")
+        st = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
         return 1
     if state == 1:
         rc = rd1("g_sd_init_rc")
         print("[FAIL] 卡初始化失败：g_sd_init_rc = %d（0=HAL_OK）" % rc)
         print("       常见原因：卡没插到底 / 引脚虚焊 / ClockDiv 太小 / 卡槽供电")
+        st = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
         return 1
 
     init_rc   = rd1("g_sd_init_rc")
@@ -243,7 +258,7 @@ def run_once():
             print("[FAIL] 台架未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵）。")
         else:
             print("[FAIL] 台架未完成（数据诊断量仍为 0xFFFFFFFF 哨兵）。")
-        print("       " + sd_safety.reset_advice(bak_rc))
+        print("       " + sd_safety.reset_advice(bak_rc, step))
         return 1
 
     if v == 2:

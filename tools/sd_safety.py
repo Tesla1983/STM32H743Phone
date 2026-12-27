@@ -24,6 +24,12 @@
   · P2：测试过程自身的写入/读取返回码也必须纳入 PASS 判定（失配为 0 但
     读写操作返回非 0 时不得通过）。
 
+2026-12-27 审计 P1 + P2（九审）：
+  · P1：把备份状态收窄为三态（ok / failed / unknown）——SWD 读取异常与
+    0xFFFFFFFF 未执行哨兵一律 unknown，且只有明确 failed + g_sd_step 证明
+    处于写入前（0/1）才允许建议复位；未知状态禁止复位、先尝试导出 s_bak。
+  · P2：IDMA 验收的轮询基线同时检查 g_sd_mis1（单扇区）与 g_sd_mis2（8 扇区）。
+
 规则（唯一真相）：
   1. 备份失败（bak_rc!=0）、数据诊断量仍为 0xFFFFFFFF 哨兵、或恢复步骤根本没执行
      （恢复写/读返回码仍为 0xFFFFFFFF）→ rc=1（不可判通过）；
@@ -55,26 +61,68 @@ def test_io_bad(write_rc, read_rc):
     return write_rc != 0 or read_rc != 0
 
 
-def reset_allowed(backup_rc):
-    """前置/未完成分支是否允许建议 probe-rs reset（纯函数，八审 P1）。
+# 固件 src/sd_card.c 的 STEP_*（与脚本展示一致）：
+#   0=IDLE 1=BAK_READ 2=1_WRITE 3=1_READ 4=8_WRITE 5=8_READ
+#   6=RESTORE_W 7=RESTORE_R 8=DMA_WRITE 9=DMA_READ
+# 只有 step 明确处于写入前的 0/1 两步，才可能证明"尚未写入测试图案"。
+PRE_WRITE_STEPS = frozenset((0, 1))
 
-    仅当备份未成功（bak_rc != 0：备份失败或本启动从未备份成功）时，可认为
-    当前没有需要保留的 s_bak，确认未进入写入前可复位；一旦 bak_rc == 0，
-    SRAM 中的 s_bak 就是原始扇区的唯一副本，卡可能已被测试图案改写，
-    复位会清掉这份备份 ⇒ 绝不能建议复位。
+
+def backup_state(backup_rc, read_ok=True):
+    """备份状态三态（九审 P1）：'ok' 明确成功 / 'failed' 明确失败 / 'unknown' 未知。
+
+    ★0xFFFFFFFF 是未执行哨兵，也可能来自 SWD 读取失败被伪装后的值，
+      **不能**当作"备份失败"；读取异常（read_ok=False 或 None）一律 unknown。
     """
-    return backup_rc != 0
+    if not read_ok or backup_rc is None or backup_rc == SENTINEL:
+        return "unknown"
+    if backup_rc == 0:
+        return "ok"
+    return "failed"
 
 
-def reset_advice(backup_rc):
+def read_backup_status(rd1, names=("g_sd_bak_rc", "g_sd_step")):
+    """经 SWD 安全读取备份状态与当前步骤；任一读取异常返回 None（未知），绝不伪装哨兵。"""
+    out = {}
+    for name in names:
+        try:
+            out[name] = rd1(name)
+        except Exception:
+            out[name] = None
+    return out
+
+
+def reset_allowed(backup_rc, step=None, read_ok=True):
+    """是否可**证明**尚未写入测试图案、允许建议 probe-rs reset（纯函数，九审 P1）。
+
+    只有同时满足：
+      1) 备份明确失败（bak_rc 为非 0 且非 0xFFFFFFFF 的明确返回码），且
+      2) g_sd_step 明确可读且处于写入前（0=IDLE / 1=BAK_READ），
+    才允许复位。备份成功（0）、状态未知（读取异常/None/0xFFFFFFFF）、
+    或步骤未知/已进入写入恢复阶段（2..9）一律禁止复位。
+    """
+    if backup_state(backup_rc, read_ok) != "failed":
+        return False
+    return step in PRE_WRITE_STEPS
+
+
+def reset_advice(backup_rc, step=None, read_ok=True):
     """前置/未完成分支的安全处置文案（所有脚本统一调用，禁止散落复位建议）。"""
-    if reset_allowed(backup_rc):
-        return ("备份未成功（g_sd_bak_rc=%d）——确认固件未进入写入测试、"
-                "且卡状态/供电/接触正常后，可 probe-rs reset 后重跑。" % backup_rc)
-    return ("⚠ 原内容备份成功（g_sd_bak_rc=0），s_bak 是原始扇区的唯一副本；"
-            "**不得复位、不得续测**（复位会清除 SRAM 中的 s_bak）；"
-            "立即用 SWD 把 s_bak（g_sd_bak_addr 指向区）导出到电脑，"
-            "再执行 python tools/sd_restore.py。")
+    if reset_allowed(backup_rc, step, read_ok):
+        return ("备份明确失败（g_sd_bak_rc=%d，g_sd_step=%d）——"
+                "确认固件未进入写入测试、且卡状态/供电/接触正常后，"
+                "可 probe-rs reset 后重跑。" % (backup_rc, step))
+    if backup_state(backup_rc, read_ok) == "ok":
+        return ("⚠ 原内容备份成功（g_sd_bak_rc=0），s_bak 是原始扇区的唯一副本；"
+                "**不得复位、不得续测**（复位会清除 SRAM 中的 s_bak）；"
+                "立即用 SWD 把 s_bak（g_sd_bak_addr 指向区）导出到电脑，"
+                "再执行 python tools/sd_restore.py。")
+    return ("⚠ 备份状态未知（g_sd_bak_rc=%s、g_sd_step=%s，SWD 读取失败或未执行哨兵），"
+            "无法证明尚未写入测试图案；**不得复位、不得续测、保持设备上电状态**，"
+            "先尝试用 SWD 把 s_bak（g_sd_bak_addr 指向区）导出到电脑，"
+            "再执行 python tools/sd_restore.py。"
+            % ("读取失败" if backup_rc is None else hex(backup_rc),
+               "读取失败" if step is None else str(step)))
 
 
 def verdict_rc(backup_rc=0, sentinel=False, restore_bad=False, data_bad=False,

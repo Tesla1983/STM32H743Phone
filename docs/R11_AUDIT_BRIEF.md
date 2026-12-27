@@ -7,7 +7,7 @@
 > （二轮）；R12-01 天气卡片「等待天气」根因（ESP32 占位 WiFi 凭据）✅ 修复；
 > R12-02 桌面 4° 度符号位置 ✅ 微调并上板；R13（2026-12-25 AI 审计 P1/P2/P3）✅ 已修复；
 > R14 归属地重试 + HTTPS 主源 ✅；R15（2026-12-26 远程 AI 审计评估）✅ 除"真实手机 SPP 推文件"外的项均闭环；
-> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后以测试工具/文档微调为主，DMA 台架重复运行假通过与 SD 恢复读回验证、未完成分支防复位及测试读写返回码判定均已闭环（2026-12-27 七/八审，见 3.7），SD 验收工具收敛为稳定模块**。
+> **R16（2026-12-26 交付冻结）：互斥量失败保护 + 文档基线修正 ✅，进入交付冻结阶段（见 3.7）；R16 后以测试工具/文档微调为主，DMA 台架重复运行假通过与 SD 恢复读回验证、未完成分支防复位及测试读写返回码判定均已闭环（2026-12-27 七/八审，见 3.7），SD 验收工具收敛为稳定模块；九审补上备份未知状态防复位与 IDMA 单扇区基线判据**。
 > 运行状态及动态资源数据来自板上实测，固件尺寸与哈希来自构建记录（可复跑命令在文末）。
 
 ## 版本坐标（审计对象）
@@ -281,6 +281,16 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 - `tools/sd_safety.py` 新增 `reset_allowed()` / `reset_advice()`（唯一处置文案：`bak_rc != 0` 才允许在确认未进入写入后复位；`bak_rc == 0` 一律「不得复位、不得续测，先 SWD 导出 s_bak 再 sd_restore.py」），`sd_check.py`、`sd_dma_check.py` 的 `v==1 / bv==1 / hv==1`、主循环停摆与 `trigger()` 超时分支统一调用，脚本内不再散落硬编码复位建议；
 - `tools/sd_safety.py` 新增 `test_io_bad()` 并把 `test_write_rc/test_read_rc` 并入 `stage_verdict()`（失配为 0 但测试写/读返回码非 0 一律 data_rc=2，恢复失败/备份失败仍优先）；`src/sd_card.c` 把用例② 写返回码并入 `g_sd_write_rc` 高 8 位（与 `g_sd_read_rc` 同口径，零新增 RAM）；`sd_dma_check.py` 在 B 阶段立即快照 `g_sd_dma_w_rc/r_rc` 及 ErrorCode/STA（避免被 C 覆盖），A/B/C 三段全纳入判定并分列 B/C 失败现场；`sd_safety_host_test.py` 33→43 项。
 验证：宿主 `sd_safety` 43/43、`sd_args` 5/5、`dma_check` 10/10；mock bench 驱动 `sd_dma_check.run_once` 8 场景（正常 / A 写 rc 失败 / B 写 rc 失败且 B/C 快照分离 / C 读 rc 失败 / B·C 恢复未执行安全提示 / 备份失败允许复位 / 恢复读回失败仍优先）全符合预期；STM32 重建 bin `9a39bf84…` 1,736,968 B（82.83%，+16 B）/ ELF `12606d69…` 1,902,736 B，heap0 37,112 B 与 SRAM2 105,680 B 均不变，`check_size_budget` PASS；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`，板上 `sd_check` 单轮/`--repeat 2`、`sd_dma_check --repeat 1`/`--hs --repeat 1` 全 PASS（② 写/读 rc=0，B/C 写读 rc 均 0/0 且分列），坏参数 `--repeat 0`/`--bogus` 仍 rc=1。SD 验收工具至此收敛为稳定模块；`r16-freeze` 仍指向 `b73e3bc`，未启动 R17。
+
+2026-12-27 九审 P1 + P2（仅测试脚本，固件与哈希未动）：核对两条结论均属实——
+- **P1（必须修）**：`reset_allowed(backup_rc)` 原为 `backup_rc != 0`，把 `0xFFFFFFFF` 未执行哨兵与 SWD 读取异常伪装值（`except Exception: _bak = 0xFFFFFFFF`）判成"允许复位"，并写进宿主测试固定下来；`sd_check.py` 的 15 秒超时分支也漏了 `reset_advice()`。
+- **P2（建议补）**：`sd_dma_check.py` 的 A 阶段执行 `trigger(1)` 完整轮询自检（① 单扇区 + ② 8 扇区），但 `VARS` 与判定只含 `g_sd_mis2`，漏了 `g_sd_mis1`。
+修：
+- `tools/sd_safety.py` 备份状态改三态 `backup_state()`（`ok` / `failed` / `unknown`）：`0xFFFFFFFF` 哨兵、`None`、SWD 读取失败一律 `unknown`；新增 `read_backup_status()` 统一安全读取 `g_sd_bak_rc` + `g_sd_step`（异常返 `None`，绝不伪装哨兵）；`reset_allowed(backup_rc, step=None, read_ok=True)` 仅在**明确备份失败且 `g_sd_step` 处于写入前（0=IDLE / 1=BAK_READ）**时允许建议复位，备份成功/未知/已进入写入恢复阶段（2..9）一律禁止复位、保持设备上电并先尝试 SWD 导出 `s_bak`；`reset_advice()` 同步三态文案。
+- 三个脚本（`sd_check.py`、`sd_dma_check.py`、`sd_restore.py`）主循环停摆、`trigger()`/15 秒超时及 `state==1` 初始化失败分支全部改走 `read_backup_status()` + `reset_advice()`；`v==1 / bv==1 / hv==1` 分支把 `g_sd_step` 一并传入；SWD 读写异常不再裸抛或伪装哨兵；脚本内不再有任何硬编码复位建议。
+- `tools/sd_dma_check.py`：`VARS` 增加 `g_sd_mis1`，A 阶段 `data_bad=(base_mis1 != 0 or base_mis2 != 0)`、`data_sentinel=(base_mis1 == 0xFFFFFFFF or base_mis2 == 0xFFFFFFFF)`，阻断单扇区失配进入 IDMA。
+- `tools/sd_safety_host_test.py` 43→49 项：覆盖三态备份状态、SWD 读取异常故障注入、明确失败+写入前才允许复位、未知/哨兵/写入阶段禁止复位、单扇区失配阻断 IDMA、单扇区哨兵判未完成、脚本契约（三脚本不得硬编码复位或伪装哨兵、DMA 基线必须查 `g_sd_mis1`）。
+验证：宿主 `sd_safety` 49/49、`sd_args` 5/5、`dma_check` 10/10；mock bench 驱动 `sd_dma_check.run_once` 8 场景（正常 / 单扇区失配阻断 / 单扇区哨兵 / SWD 读取异常 / 未知哨兵 / 明确失败且写入前允许复位 / 失败但已进入写阶段禁止复位 / 恢复读回失败仍优先）全符合预期；板上 `sd_check` 单轮、`sd_dma_check --hs --repeat 1` 全 PASS，坏参数 rc=1。STM32 固件与哈希 `9a39bf84…` / `12606d69…` 未变，`check_firmware_hash` 2/2、`check_size_budget` PASS（heap0 37,112 B、SRAM2 105,680 B 不变）；`r16-freeze` 仍指 `b73e3bc`，未启动 R17。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 

@@ -75,7 +75,10 @@ def main():
     time.sleep(1.0)
     b = rd1("g_loop_count")
     if a == b:
-        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）→ 先 probe-rs reset" % a)
+        # 九审 P1：设备停机不等于可以复位；未知备份状态一律不得建议复位。
+        st = sd_safety.read_backup_status(rd1)
+        print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）" % a)
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
         return 1
 
     data = open(args.file, "rb").read()

@@ -36,8 +36,9 @@
 ------
     0   全部通过（--repeat N 时要求 N 轮全过）
     1   前置不满足 / 备份失败（g_sd_bak_rc!=0）/ 诊断量 0xFFFFFFFF 哨兵 / 参数错误
-       （未完成分支的处置由 sd_safety.reset_advice 统一给出：bak_rc==0 时严禁复位，
-       先 SWD 导出 s_bak）
+       （未完成分支的处置由 sd_safety.reset_advice 统一给出：仅明确备份失败且
+       g_sd_step 证明未进入写入才可复位；bak_rc==0 或状态未知一律先 SWD 导出 s_bak）
+       A 轮询基线同时检查 g_sd_mis1（单扇区）与 g_sd_mis2（8 扇区）
     2   IDMA 或轮询基线数据通路失配（写进去的读回来不一致），或测试写/读返回码非 0
     3   L3 没生效（IDMA 写后 CPU 仍读到哨兵）—— 最危险的一类：静默损坏
     4   原内容恢复失败 —— **最优先判定**（含轮询基线/IDMA/高速组；不被 2/3 掩盖）；
@@ -61,7 +62,7 @@ SENTINEL = sd_safety.SENTINEL
 
 VARS = [
     "g_sd_test", "g_sd_state", "g_sd_init_rc", "g_sd_clk_div", "g_sd_sector",
-    "g_sd_mis2", "g_sd_bak_rc", "g_sd_restore_rc", "g_sd_restore_read_rc",
+    "g_sd_mis1", "g_sd_mis2", "g_sd_bak_rc", "g_sd_restore_rc", "g_sd_restore_read_rc",
     "g_sd_restore_mis",
     "g_sd_wr_cyc", "g_sd_rd_cyc", "g_sd_hwfc", "g_sd_retry", "g_sd_step",
     # L2-4 新增
@@ -141,15 +142,23 @@ def check_symbols():
 
 
 def trigger(mode, timeout_s=20.0):
-    """写 g_sd_test=mode 触发一轮，等 g_sd_state 非 0。返回 g_sd_state。"""
-    bench.wr("g_sd_state", [0])
-    bench.wr("g_sd_test", [mode])
-    n = int(timeout_s / 0.1)
-    for _ in range(n):
-        time.sleep(0.1)
-        st = rd1("g_sd_state")
-        if st != 0:
-            return st
+    """写 g_sd_test=mode 触发一轮，等 g_sd_state 非 0。返回 g_sd_state。
+
+    ★九审 P1：SWD 读写异常一律返回 -1（未知），绝不伪装成可复位的 0xFFFFFFFF；
+      调用方对 st != 2 统一走 sd_safety.reset_advice() 安全处置。
+    """
+    try:
+        bench.wr("g_sd_state", [0])
+        bench.wr("g_sd_test", [mode])
+        n = int(timeout_s / 0.1)
+        for _ in range(n):
+            time.sleep(0.1)
+            st = rd1("g_sd_state")
+            if st != 0:
+                return st
+    except Exception as e:
+        print("[FAIL] SWD 触发/读取状态失败（mode=%d）：%s" % (mode, e))
+        return -1
     return 0
 
 
@@ -176,40 +185,42 @@ def run_once(with_hs):
     time.sleep(1.0)
     b = rd1("g_loop_count")
     if a == b:
-        # 八审 P1：主循环停摆可能是上一次测试中途挂死；若 bak_rc==0，
-        # s_bak 是卡上原始内容的唯一副本，绝不能建议直接复位。
-        try:
-            _bak = rd1("g_sd_bak_rc")
-        except Exception:
-            _bak = 0xFFFFFFFF
+        # 八/九审 P1：主循环停摆可能是上一次测试中途挂死；备份成功或状态未知
+        # 时 s_bak 是卡上原始内容的唯一副本，绝不能建议直接复位。
+        st = sd_safety.read_backup_status(rd1)
         print("[FAIL] 主循环没在跑（g_loop_count %d 两次不变）" % a)
-        print("       " + sd_safety.reset_advice(_bak))
+        print("       " + sd_safety.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"]))
         return 1
 
     # ---- A. 轮询基线 ----
     st = trigger(1)
     if st != 2:
         print("[FAIL] 轮询基线没跑完（g_sd_state=%d）" % st)
-        if st == 0:
-            print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
+        st_bak = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st_bak["g_sd_bak_rc"], st_bak["g_sd_step"]))
         return 1
     base_wr, base_rd = rd1("g_sd_wr_cyc"), rd1("g_sd_rd_cyc")
     base_wrc, base_rrc = rd1("g_sd_write_rc"), rd1("g_sd_read_rc")
-    base_mis, base_rest = rd1("g_sd_mis2"), rd1("g_sd_restore_mis")
+    # 九审 P2：A 阶段跑的是完整轮询自检（① 单扇区 + ② 8 扇区），
+    # 两个失配量都要判，否则单扇区失配而 8 扇区正常会被误放行进入 IDMA。
+    base_mis1, base_mis2 = rd1("g_sd_mis1"), rd1("g_sd_mis2")
+    base_rest = rd1("g_sd_restore_mis")
     base_restr = rd1("g_sd_restore_rc")
     base_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
     base_bak   = rd1("g_sd_bak_rc")
+    base_step  = rd1("g_sd_step")
 
     # 2026-12-27 审计 P1：轮询基线结果必须先判定（尤其恢复失败）——
     # 绝不能带着未恢复的卡直接进 IDMA（IDMA 阶段会重读扇区覆盖 s_bak）。
     # 七审 P1：恢复判定统一交给 sd_safety.stage_verdict（写回/读回/失配三者全查）。
     # 八审 P2：轮询基线自身的写/读返回码（低 8 位=①、高 8 位=②）也纳入判定。
+    # 九审 P2：单扇区 + 8 扇区失配全查。
     bv = sd_safety.stage_verdict(
         backup_rc=base_bak,
         restore_write_rc=base_restr, restore_read_rc=base_restread,
         restore_mis=base_rest,
-        data_bad=(base_mis != 0),
-        data_sentinel=(base_mis == SENTINEL),
+        data_bad=(base_mis1 != 0 or base_mis2 != 0),
+        data_sentinel=(base_mis1 == SENTINEL or base_mis2 == SENTINEL),
         test_write_rc=base_wrc, test_read_rc=base_rrc,
         restore_rc=4, data_rc=2)
     if bv != 0:
@@ -228,11 +239,11 @@ def run_once(with_hs):
                 print("[FAIL] 轮询基线未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
             else:
                 print("[FAIL] 轮询基线未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），不进入 IDMA。")
-            print("       " + sd_safety.reset_advice(base_bak))
+            print("       " + sd_safety.reset_advice(base_bak, base_step))
             return 1
-        print("[FAIL] 轮询基线写→读失配 %d 字节或测试写/读返回码非 0"
-              "（写rc=0x%08X 读rc=0x%08X），不进入 IDMA。"
-              % (base_mis, base_wrc, base_rrc))
+        print("[FAIL] 轮询基线写→读失配 %d 字节（单扇区 %d / 8 扇区 %d）"
+              "或测试写/读返回码非 0（写rc=0x%08X 读rc=0x%08X），不进入 IDMA。"
+              % (base_mis1 | base_mis2, base_mis1, base_mis2, base_wrc, base_rrc))
         return 2
 
     # ---- B. IDMA @25MHz ----
@@ -243,8 +254,8 @@ def run_once(with_hs):
     st = trigger(4)
     if st != 2:
         print("[FAIL] IDMA 用例没跑完（g_sd_state=%d）" % st)
-        if st == 0:
-            print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
+        st_bak = sd_safety.read_backup_status(rd1)
+        print("       " + sd_safety.reset_advice(st_bak["g_sd_bak_rc"], st_bak["g_sd_step"]))
         return 1
     dma_wr, dma_rd = rd1("g_sd_dma_wr_cyc"), rd1("g_sd_dma_rd_cyc")
     dma_mis   = rd1("g_sd_dma_mis")
@@ -266,6 +277,7 @@ def run_once(with_hs):
     dma_restr = rd1("g_sd_restore_rc")
     dma_restread = rd1("g_sd_restore_read_rc")   # 恢复后读回返回码（七审 P1）
     dma_bak   = rd1("g_sd_bak_rc")
+    dma_step  = rd1("g_sd_step")
     # 八审 P2：B 阶段的写/读返回码与失败现场**立即快照** ——
     # 否则一旦执行 C 阶段(--hs)，全局 g_sd_dma_*_rc 会被覆盖，无法区分两阶段。
     dma_w_rc   = rd1("g_sd_dma_w_rc")
@@ -305,8 +317,8 @@ def run_once(with_hs):
             print("[FAIL] IDMA 阶段未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），不进入高速组。")
         else:
             print("[FAIL] IDMA 阶段未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），不进入高速组。")
-        print("       " + sd_safety.reset_advice(dma_bak))
-        return 1
+            print("       " + sd_safety.reset_advice(dma_bak, dma_step))
+            return 1
 
     # ---- C. IDMA @50MHz（可选）----
     hs = None
@@ -314,8 +326,8 @@ def run_once(with_hs):
         st = trigger(5)
         if st != 2:
             print("[FAIL] 高速用例没跑完（g_sd_state=%d）" % st)
-            if st == 0:
-                print("       " + sd_safety.reset_advice(rd1("g_sd_bak_rc")))
+            st_bak = sd_safety.read_backup_status(rd1)
+            print("       " + sd_safety.reset_advice(st_bak["g_sd_bak_rc"], st_bak["g_sd_step"]))
             return 1
         _stale = rd1("g_sd_dma_stale")
         _base = rd1("g_sd_dma_stale_base")
@@ -328,6 +340,7 @@ def run_once(with_hs):
             # 七审 P1：高速组必须和 IDMA 组一样读全恢复三元组 + 备份返回码
             rest=rd1("g_sd_restore_mis"), restr=rd1("g_sd_restore_rc"),
             restread=rd1("g_sd_restore_read_rc"), bak=rd1("g_sd_bak_rc"),
+            step=rd1("g_sd_step"),
             # 八审 P2：高速组自己的 IDMA 写/读返回码与失败现场
             w_rc=rd1("g_sd_dma_w_rc"), r_rc=rd1("g_sd_dma_r_rc"),
             w_err=rd1("g_sd_dma_w_errcode"), r_err=rd1("g_sd_dma_r_errcode"),
@@ -431,7 +444,7 @@ def run_once(with_hs):
             print("[FAIL] 高速组未完成（恢复写回/读回返回码仍为 0xFFFFFFFF 哨兵），本轮无效。")
         else:
             print("[FAIL] 高速组未完成（数据诊断量仍为 0xFFFFFFFF 哨兵），本轮无效。")
-        print("       " + sd_safety.reset_advice(hs["bak"]))
+        print("       " + sd_safety.reset_advice(hs["bak"], hs["step"]))
         return 1
 
     if dma_irq == 0 or dma_wrcb == 0 or dma_rdcb == 0:

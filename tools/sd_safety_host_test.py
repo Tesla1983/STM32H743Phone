@@ -17,6 +17,11 @@
   · P1：备份成功但恢复未执行时，脚本不得建议 probe-rs reset（会清掉 SRAM 中
     唯一的 s_bak）—— reset_allowed()/reset_advice() 统一安全处置；
   · P2：测试自身的写/读返回码非 0 而数据失配为 0 时，stage_verdict 必须失败。
+
+审计 P1 + P2（2026-12-27 九审）：
+  · P1：备份状态三态（ok/failed/unknown）；SWD 读取异常与 0xFFFFFFFF 哨兵
+    一律 unknown 禁止复位，只有明确备份失败且 g_sd_step 证明未写入才可复位；
+  · P2：IDMA 轮询基线同时检查单扇区 g_sd_mis1 与 8 扇区 g_sd_mis2。
 """
 import sys
 import unittest
@@ -147,6 +152,28 @@ class TestThreeStages(unittest.TestCase):
         self.assertEqual(
             S.stage_verdict(2, 0, 0, 0, restore_rc=4, data_rc=2), 1)
 
+    def test_idma_baseline_single_sector_mismatch_blocks_idma(self):
+        # 九审 P2：A 阶段执行完整轮询自检（① 单扇区 + ② 8 扇区）；
+        # 单扇区失配但 8 扇区正常、读写 rc 全 0 ⇒ 必须阻止进入 IDMA。
+        mis1, mis2 = 7, 0
+        v = S.stage_verdict(
+            0, 0, 0, 0,
+            data_bad=(mis1 != 0 or mis2 != 0),
+            data_sentinel=(mis1 == S.SENTINEL or mis2 == S.SENTINEL),
+            test_write_rc=0, test_read_rc=0,
+            restore_rc=4, data_rc=2)
+        self.assertEqual(v, 2, "单扇区失配必须阻断 IDMA 基线")
+
+    def test_idma_baseline_single_sector_sentinel_is_pending(self):
+        # 单扇区诊断量仍为 0xFFFFFFFF 哨兵 ⇒ 未完成 rc=1，不得进入 IDMA
+        mis1, mis2 = S.SENTINEL, 0
+        v = S.stage_verdict(
+            0, 0, 0, 0,
+            data_bad=(mis1 != 0 or mis2 != 0),
+            data_sentinel=(mis1 == S.SENTINEL or mis2 == S.SENTINEL),
+            restore_rc=4, data_rc=2)
+        self.assertEqual(v, 1)
+
 
 class TestFaultInjection(unittest.TestCase):
     """P2：恢复验证失败（含读回失败）后必须立即停止重复测试。"""
@@ -197,14 +224,25 @@ class TestScriptContract(unittest.TestCase):
         self.assertIn("sd_safety.stage_verdict(", self._src("sd_check.py"))
 
     def test_all_scripts_use_safe_reset_advice(self):
-        # 八审 P1：复位/未完成处置文案必须集中在 sd_safety.reset_advice，
-        # 脚本内不得再散落「probe-rs reset 后重跑」的硬编码建议。
-        for name in ("sd_check.py", "sd_dma_check.py"):
+        # 八/九审 P1：复位/未完成处置文案必须集中在 sd_safety.reset_advice，
+        # 所有脚本（含 sd_restore.py）不得再散落硬编码复位建议；
+        # 停机/超时分支必须经 read_backup_status 取三态，不得把异常伪装成哨兵。
+        for name in ("sd_check.py", "sd_dma_check.py", "sd_restore.py"):
             src = self._src(name)
             self.assertIn("sd_safety.reset_advice(", src,
                           "%s 未走统一安全处置文案" % name)
+            self.assertIn("sd_safety.read_backup_status(", src,
+                          "%s 未走三态安全读取" % name)
             self.assertNotIn("probe-rs reset 后重跑", src,
                              "%s 仍有硬编码复位建议" % name)
+            self.assertNotIn("_bak = 0xFFFFFFFF", src,
+                             "%s 仍把 SWD 读取异常伪装成 0xFFFFFFFF" % name)
+
+    def test_dma_check_baseline_checks_single_sector_mismatch(self):
+        src = self._src("sd_dma_check.py")
+        self.assertIn('"g_sd_mis1"', src, "VARS 未包含 g_sd_mis1")
+        self.assertIn('base_mis1, base_mis2 = rd1("g_sd_mis1"), rd1("g_sd_mis2")', src)
+        self.assertIn("data_bad=(base_mis1 != 0 or base_mis2 != 0)", src)
 
     def test_scripts_include_test_io_rc_in_verdict(self):
         for name in ("sd_check.py", "sd_dma_check.py"):
@@ -218,22 +256,58 @@ class TestScriptContract(unittest.TestCase):
 
 
 class TestResetAdvice(unittest.TestCase):
-    """八审 P1：bak_rc==0 时禁止建议复位（s_bak 是唯一原始数据副本）。"""
+    """八/九审 P1：三态备份状态，只有明确失败且证明未写入才允许复位。"""
 
-    def test_reset_only_when_backup_not_succeeded(self):
-        self.assertFalse(S.reset_allowed(0), "备份成功时绝不可建议复位")
-        self.assertTrue(S.reset_allowed(2))
-        self.assertTrue(S.reset_allowed(0xFFFFFFFF), "从未备份成功 ⇒ 无 s_bak 可丢")
+    def test_backup_state_three_way(self):
+        self.assertEqual(S.backup_state(0), "ok")
+        self.assertEqual(S.backup_state(2), "failed")
+        self.assertEqual(S.backup_state(0xFFFFFFFF), "unknown",
+                         "0xFFFFFFFF 哨兵不是明确的备份失败")
+        self.assertEqual(S.backup_state(None), "unknown")
+        self.assertEqual(S.backup_state(2, read_ok=False), "unknown")
+
+    def test_reset_only_on_definite_failed_prewrite(self):
+        self.assertFalse(S.reset_allowed(0, 0), "备份成功时绝不可建议复位")
+        self.assertFalse(S.reset_allowed(0xFFFFFFFF, 0),
+                         "未执行哨兵/伪装读取失败不得判为可复位")
+        self.assertFalse(S.reset_allowed(None, 0))
+        self.assertFalse(S.reset_allowed(2, None), "step 未知 ⇒ 无法证明未写入")
+        for write_or_restore_step in (2, 3, 4, 5, 6, 7, 8, 9):
+            self.assertFalse(S.reset_allowed(2, write_or_restore_step),
+                             "已进入写/恢复阶段不得复位")
+        self.assertTrue(S.reset_allowed(2, 0))   # IDLE 且明确备份失败
+        self.assertTrue(S.reset_allowed(2, 1))   # BAK_READ 且明确备份失败
+
+    def test_read_backup_status_swd_exception_is_unknown(self):
+        def fake_rd1(name):
+            if name == "g_sd_bak_rc":
+                raise RuntimeError("probe-rs SWD read failed")
+            return 7  # 已进入恢复读步骤
+        st = S.read_backup_status(fake_rd1)
+        self.assertIsNone(st["g_sd_bak_rc"])
+        self.assertEqual(st["g_sd_step"], 7)
+        self.assertFalse(S.reset_allowed(st["g_sd_bak_rc"], st["g_sd_step"]))
+        msg = S.reset_advice(st["g_sd_bak_rc"], st["g_sd_step"])
+        self.assertIn("不得复位", msg)
+        self.assertIn("未知", msg)
+        self.assertNotIn("probe-rs reset 后重跑", msg)
 
     def test_advice_when_backup_succeeded_forbids_reset(self):
-        msg = S.reset_advice(0)
+        msg = S.reset_advice(0, 0)
         self.assertIn("不得复位", msg)
         self.assertIn("s_bak", msg)
         self.assertIn("sd_restore.py", msg)
         self.assertNotIn("probe-rs reset 后重跑", msg)
 
-    def test_advice_when_backup_failed_allows_reset_after_confirm(self):
-        msg = S.reset_advice(2)
+    def test_advice_when_unknown_forbids_reset(self):
+        for bak, step in ((0xFFFFFFFF, 0), (None, 0), (None, None), (2, 9)):
+            msg = S.reset_advice(bak, step)
+            self.assertIn("不得复位", msg, "bak=%s step=%s" % (bak, step))
+            self.assertIn("s_bak", msg)
+            self.assertNotIn("probe-rs reset 后重跑", msg)
+
+    def test_advice_when_backup_failed_prewrite_allows_reset(self):
+        msg = S.reset_advice(2, 0)
         self.assertIn("probe-rs reset 后重跑", msg)
         self.assertIn("确认固件未进入写入测试", msg)
 
