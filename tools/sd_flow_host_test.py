@@ -6,6 +6,8 @@
 无法覆盖 sd_dma_check.run_once() 内部分支缩进/提前返回。本测试注入假
 bench 模块，完整驱动 A(轮询基线) → B(IDMA 25MHz) → C(--hs 50MHz) 控制流，
 断言 B 阶段任一失败分支都**立即退出**、绝不触发 g_sd_test=5、绝不打印 [PASS]。
+十一审 P2：补齐 B 阶段 `bv==1` 内最后一条分支（诊断量 0xFFFFFFFF 哨兵）的
+直接测试，使三条内部分支逐条覆盖；并修正带 --hs 用例的命名。
 """
 import contextlib
 import io
@@ -164,7 +166,19 @@ class TestDmaFlowGuard(unittest.TestCase):
         self.assertEqual(hs_calls, 0)
         self.assertNotIn("[PASS]", out)
 
-    def test_b_unknown_backup_forbids_reset_no_hs(self):
+    def test_b_data_sentinel_exits_1_with_hs(self):
+        # 十一审 P2：bv==1 第三条内部分支 —— bak_rc=0、恢复三项正常，
+        # 仅 g_sd_dma_mis 仍为 0xFFFFFFFF 未完成哨兵 ⇒ 必须 rc=1 立即退出
+        modes = {4: {"g_sd_dma_mis": 0xFFFFFFFF, "g_sd_step": 8}}
+        rc, out, trig, hs_calls = self._run(True, modes)
+        self.assertEqual(rc, 1)
+        self.assertEqual(trig, [1, 4])
+        self.assertEqual(hs_calls, 0, "trigger(5) 调用次数必须为 0")
+        self.assertNotIn("[PASS]", out)
+        self.assertIn("不得复位", out)
+        self.assertIn("s_bak", out)
+
+    def test_b_unknown_backup_forbids_reset_with_hs(self):
         modes = {4: {"g_sd_bak_rc": 0xFFFFFFFF, "g_sd_step": 0xFFFFFFFF,
                      "g_sd_mis1": 0xFFFFFFFF, "g_sd_mis2": 0xFFFFFFFF}}
         rc, out, trig, hs_calls = self._run(True, modes)
