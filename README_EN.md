@@ -130,7 +130,7 @@ Current maintenance baseline (**not permanent values**; rationale and history in
 | Resource | Current usage | Notes |
 |---|---|---|
 | STM32 Flash | 82.89% (1,738,416 / 2,097,152 B) | Warning 85% / red line 90% |
-| DTCM heap0 | 37,112 B (only **248 B** above the 36,864 B hard floor) | New globals / large stack buffers must go to SRAM1/2/3, never DTCM `.bss` |
+| DTCM heap0 | 37,112 B (only **248 B** above the 36,864 B hard floor) | Place new large global/static buffers in the appropriate SRAM1/2/3 dedicated sections to avoid squeezing DTCM `.bss` and heap0; keep local stack variables strictly bounded (the main stack resides in DTCM), and DMA buffers must respect DMA reachability and MPU cache coherency |
 | SRAM1 / SRAM2 | 77.61% / 80.66% | NOLOAD regions; respect DMA reachability and MPU cache attributes |
 | ESP32 IRAM / DRAM | 92.99% / 87.84% | ~9,189 B IRAM left; keep new functions in Flash where possible |
 
