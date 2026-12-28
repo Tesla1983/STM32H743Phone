@@ -4,7 +4,7 @@
 
 Porting the domestic GUI library [YMGUI](https://github.com/Yao-Mi/YMGUI) to an STM32H743VIT6 system board, running its built-in Chinese phone Shell (`project_Demo/phone_shell`): a 320×480 parallel-interface display + capacitive touch + 16 MB QSPI Flash + an external **ES8311 audio codec** + an external **ESP32 network/Bluetooth coprocessor**, bare-metal (no RTOS), built with CMake + GCC. Main functions have been verified on real hardware.
 
-Project details are in [`docs/`](docs/) (pin-header map [`docs/HEADER_PINOUT.md`](docs/HEADER_PINOUT.md), hardware drawings [`docs/hw_ref/`](docs/hw_ref/), improvement backlog [`docs/IMPROVEMENT_BACKLOG.md`](docs/IMPROVEMENT_BACKLOG.md), ESP32 link protocol [`docs/ESP32_LINK_PROTOCOL.md`](docs/ESP32_LINK_PROTOCOL.md)); the development narrative is in [`docs/DEVELOPMENT_LOG.md`](docs/DEVELOPMENT_LOG.md).
+Project details are in [`docs/`](docs/) (pin-header map [`docs/HEADER_PINOUT.md`](docs/HEADER_PINOUT.md), hardware drawings [`docs/hw_ref/`](docs/hw_ref/), improvement backlog [`docs/IMPROVEMENT_BACKLOG.md`](docs/IMPROVEMENT_BACKLOG.md), ESP32 link protocol [`docs/ESP32_LINK_PROTOCOL.md`](docs/ESP32_LINK_PROTOCOL.md), R11 audit brief [`docs/R11_AUDIT_BRIEF.md`](docs/R11_AUDIT_BRIEF.md)); the development narrative is in [`docs/DEVELOPMENT_LOG.md`](docs/DEVELOPMENT_LOG.md).
 
 ---
 
@@ -53,7 +53,7 @@ The ESP32-side firmware source is in this repository under [`firmware/esp32_upli
 
 ## Software composition
 
-Bare-metal main loop (no RTOS): a self-built board layer (startup / two-tier heap / fault snapshot) + STM32H7 HAL/LL + FatFs + the YMGUI library + `phone_shell` (desktop / launcher / status bar / 16 apps / Chinese IME). Read-only large resources (GB2312 font 982 KB, phrase dictionary ~1.3 MB, etc.) reside in QSPI and are accessed in-place via memory mapping (XIP), with zero RAM footprint; the phrase dictionary must first be provisioned with `tools/qspi_provision.py`, otherwise the IME automatically falls back to single-character candidates.
+Bare-metal main loop (no RTOS): a self-built board layer (startup / two-tier heap / fault snapshot) + STM32H7 HAL/LL + FatFs + the YMGUI library + `phone_shell` (desktop / launcher / status bar / 16 apps / Chinese IME). Read-only large resources (GB2312 font 982 KB, phrase dictionary ~1.3 MB, etc.) reside in QSPI and are accessed in-place via memory mapping (XIP), so **the data itself** has zero RAM footprint (IME candidate pools / indexes still use RAM). Although `YMGUI_IME_PHRASES_XIP` is enabled by default, a freshly flashed board must still run `tools/qspi_provision.py` to obtain full phrase candidates; otherwise the IME falls back to single-character candidates.
 
 ---
 
@@ -85,7 +85,7 @@ probe-rs reset    $P                            # ⚠ must reset after download,
 | Music | Real | Reads WAV files in TF card `/YMGUI/MUSIC`, plays through ES8311 / I2S2 (play, pause, seek, next) |
 | Recorder | Real | Captures via ES8311 → saves WAV to the TF card; playback preview |
 | Gallery | Real | TF-card BMP/JPEG/note images imported to W25Q128, displayed via XIP, bilinear scaling |
-| Files | Real | TF-card directory browse / select / sort / delete; "Bluetooth receive" session relies on the ESP32 link |
+| Files | Real | TF-card **category-based** file management: browse / select / sort / delete inside fixed categories (photos, recordings, notes, music, etc.; no generic directory tree, search, copy or move); recordings support playback and rename; "Bluetooth receive" session relies on the ESP32 link |
 | Notes | Real | Saves / reads text in TF card `/YMGUI/NOTE/*.txt` |
 | Settings | Real | Brightness / theme / translucency persisted; WiFi & BT switches follow ESP32 `$RD` feedback (relies on ESP32 link) |
 | Weather | Real (needs ESP32) | Multi-city weather fetched via the ESP32 link (SPI1, UART8 fallback) |
@@ -117,9 +117,24 @@ bash host_check/run_host_ui.sh                 # run home/pages/interact scripts
 bash host_check/ci_check_host.sh               # CI gate: --selftest + byte-identical determinism over two UI runs
 ```
 
-The exported raw565 frames use the same format as the board's full-frame mirror, so they can be compared byte-for-byte with real-board captures. See section 10 of `docs/upstream/README.md`.
+The exported raw565 frames use the same format as the board's full-frame mirror, so they can be compared byte-for-byte with real-board captures, but **real-board frame comparison requires enabling `YMGUI_PORT_FRAME_MIRROR`** (CMake option, OFF by default; production builds do not perform the per-frame 300 KB mirror copy). See section 10 of `docs/upstream/README.md`.
 
 CI (GitHub Actions) has 3 jobs: **STM32 build + firmware hash gate**, **host selftest & UI determinism**, and **ESP32 uplink firmware build** (`firmware/esp32_uplink/`, `espressif/idf:v6.1` container; placeholder WiFi credentials suffice).
+
+---
+
+## Resource budget and verification boundaries
+
+Current maintenance baseline (**not permanent values**; rationale and history in [`docs/SIZE_BUDGET.md`](docs/SIZE_BUDGET.md)):
+
+| Resource | Current usage | Notes |
+|---|---|---|
+| STM32 Flash | 82.89% (1,738,416 / 2,097,152 B) | Warning 85% / red line 90% |
+| DTCM heap0 | 37,112 B (only **248 B** above the 36,864 B hard floor) | New globals / large stack buffers must go to SRAM1/2/3, never DTCM `.bss` |
+| SRAM1 / SRAM2 | 77.61% / 80.66% | NOLOAD regions; respect DMA reachability and MPU cache attributes |
+| ESP32 IRAM / DRAM | 92.99% / 87.84% | ~9,189 B IRAM left; keep new functions in Flash where possible |
+
+Verification boundaries: host tests (including 13 deterministic raw565 UI frames) and CI passing **do not mean every touch interaction has been verified on real hardware**; CI passing **does not guarantee ESP32 wireless links or external network services work in every environment**; apps marked "UI demo" do not imply attached hardware. For recording file management, rename/delete are protected while recording or while the target file is playing; the file-export interface still has maintenance follow-ups in [`docs/IMPROVEMENT_BACKLOG.md`](docs/IMPROVEMENT_BACKLOG.md).
 
 ---
 

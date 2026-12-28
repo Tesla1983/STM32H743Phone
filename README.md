@@ -53,7 +53,7 @@
 
 ## 软件构成
 
-裸机主循环（无 RTOS）：自建 board 层（启动 / 双档堆 / 故障快照）+ STM32H7 HAL/LL + FatFs + YMGUI 库 + `phone_shell`（桌面 / 启动器 / 状态栏 / 16 应用 / 中文输入法）。只读大资源（GB2312 字模 982 KB、词组词典 1.3 MB 等）常驻 QSPI，memory-mapped 就地访问（XIP），零 RAM 占用；词组词典需先用 `tools/qspi_provision.py` 灌库，未灌则自动退回单字候选。
+裸机主循环（无 RTOS）：自建 board 层（启动 / 双档堆 / 故障快照）+ STM32H7 HAL/LL + FatFs + YMGUI 库 + `phone_shell`（桌面 / 启动器 / 状态栏 / 16 应用 / 中文输入法）。只读大资源（GB2312 字模 982 KB、词组词典 1.3 MB 等）常驻 QSPI，memory-mapped 就地访问（XIP），**数据本身**零 RAM 占用（输入法候选池/索引等仍占 RAM）；默认构建虽开启 `YMGUI_IME_PHRASES_XIP`，但新板首次烧录后仍须执行 `tools/qspi_provision.py` 灌库才有完整词组候选，未灌则自动退回单字候选。
 
 ---
 
@@ -85,7 +85,7 @@ probe-rs reset    $P                            # ⚠ download 后必须 reset�
 | 音乐 | 真实 | 读 TF 卡 `/YMGUI/MUSIC` 的 WAV，经 ES8311 / I2S2 播放（播放、暂停、进度、切歌） |
 | 录音 | 真实 | ES8311 采集 → 保存 WAV 到 TF 卡，可回放试听 |
 | 相册 | 真实 | TF 卡 BMP/JPEG/笔记图片导入 W25Q128，XIP 显示，双线性缩放 |
-| 文件 | 真实 | TF 卡目录浏览 / 选择 / 排序 / 删除；「蓝牙接收」会话依赖 ESP32 链路 |
+| 文件 | 真实 | TF 卡**分类**文件管理：照片、录音、笔记、音乐等固定分类目录浏览 / 选择 / 排序 / 删除（非通用多级目录树，无搜索/复制/移动）；录音支持播放与重命名，蓝牙接收会话依赖 ESP32 链路 |
 | 笔记 | 真实 | 正文保存 / 读取 TF 卡 `/YMGUI/NOTE/*.txt` |
 | 设置 | 真实 | 亮度 / 主题 / 半透明等配置持久化；WiFi、蓝牙开关经 ESP32 `$RD` 回流（依赖 ESP32 链路） |
 | 天气 | 真实（依赖 ESP32） | 多城市天气，经 ESP32 链路（SPI1，回退 UART8）获取 |
@@ -117,9 +117,24 @@ bash host_check/run_host_ui.sh                 # 跑 home/pages/interact 三套�
 bash host_check/ci_check_host.sh               # CI 闸门：--selftest + 两遍 UI 输出逐字节确定性校验
 ```
 
-导出的 raw565 与板端整帧镜像格式一致，可与真机抓屏逐字节比对。详见 `docs/upstream/README.md` 第十节。
+导出的 raw565 与板端整帧镜像格式一致，可与真机抓屏逐字节比对，但**真机逐帧对拍需先开启 `YMGUI_PORT_FRAME_MIRROR`**（CMake option，默认 OFF，出货配置不执行每帧 300 KB 镜像复制）。详见 `docs/upstream/README.md` 第十节。
 
 CI（GitHub Actions）共 3 个 job：**STM32 构建 + 固件哈希闸门**、**宿主自检与 UI 确定性**、**ESP32 上行固件构建**（`firmware/esp32_uplink/`，`espressif/idf:v6.1` 容器，占位 WiFi 凭据即可编）。
+
+---
+
+## 资源预算与验收边界
+
+当前维护基线（**非永久不变数值**，详细口径与历史见 [`docs/SIZE_BUDGET.md`](docs/SIZE_BUDGET.md)）：
+
+| 资源 | 当前占用 | 备注 |
+|---|---|---|
+| STM32 Flash | 82.89%（1,738,416 / 2,097,152 B） | 黄线 85% / 红线 90% |
+| DTCM heap0 | 37,112 B（距 36,864 B 硬门槛仅 **248 B**） | 新增全局/大栈缓冲必须放 SRAM1/2/3，绝不进 DTCM `.bss` |
+| SRAM1 / SRAM2 | 77.61% / 80.66% | NOLOAD 段，遵守 DMA 可达性与 MPU 缓存属性 |
+| ESP32 IRAM / DRAM | 92.99% / 87.84% | IRAM 余量约 9,189 B，新增函数尽量留 Flash |
+
+验收边界：宿主测试（含 13 张 raw565 UI 确定性）与 CI 通过**不等于全部触摸交互经过真机验收**；CI 通过**不等于 ESP32 无线环境与外部网络服务在任何环境下均可用**；标注为「界面演示」的应用不代表对应硬件已接入。录音文件管理中，录音中或目标文件正在播放时重命名/删除会受公共接口保护，文件导出接口仍有维护期改进项，详见 [`docs/IMPROVEMENT_BACKLOG.md`](docs/IMPROVEMENT_BACKLOG.md)。
 
 ---
 

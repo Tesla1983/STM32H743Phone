@@ -100,6 +100,23 @@
 | 79 | **PE1**  |  98 | DCMI_D3          | 摄像头 D3          | UART8_TX             | 项目占用（ESP32 UART8_TX） |
 | 80 | **PC15** |   9 | RTC 晶振           | 32.768 kHz      | -                    | 板载占用       |
 
+## 触摸屏接线：厂商原始标注 vs 本工程实测
+
+上表 `PB11`~`PB14` 的「官方功能 / 连接」列保留**厂商 V1.2 原始网络标注**（CTP/RTP 复用网络）：
+`PB11=CTP-SCL_RTP-SCK`、`PB12=CTP-SDA_RTP-MOSI`、`PB13=CTP-RST_RTP-CS`、`PB14=RTP_MISO`。
+排查板子原始走线时请以此为准，不要覆盖原始资料。
+
+**本工程实际使用的 GT9xxx 电容触摸接线（实测，与上表厂商网络标注不同）**：
+
+| 信号 | 实际引脚 | 源码依据 |
+| --- | --- | --- |
+| SCL | **PB11** | `third_party/BSP/TOUCH/gt9xxx.h` / `ctiic.h` |
+| SDA | **PB14** | 同上（厂商表标为 `RTP_MISO`） |
+| RST | **PB12** | `GT9XXX_RST_GPIO_PIN = GPIO_PIN_12` |
+| INT | **PB13** | `GT9XXX_INT_GPIO_PIN = GPIO_PIN_13`（`touch_port.c`） |
+
+判据：这一组脚能读出 GT9xxx 产品 ID ASCII `"1158"`；厂商资料包给的 `RST=PB13 / INT=PC4` 在本板收不到 ACK（本机为 V1.1 板）。`README.md` / `README_EN.md` 的硬件表采用上述**工程实测接线**；两者并不矛盾，只是「厂商原始网络」与「工程实测引脚」两个层次。
+
 ## 命令通道 TX 该怎么换脚
 
 命令通道是查询-响应，要 TX + RX 两根。按推荐度排序：
@@ -117,7 +134,7 @@
 - `PD5/PD6` = FMC_NWE / DCMI_RST，FMC 在跑 LCD，占用。
 - `PB10/PB11` = QSPI_CSN / 触摸，占用。
 - `PC10/PC11`、`PD0/PD1`、`PD8/PD9`、`PE7`~`PE15` = SDIO / FMC，占用。
-- `PB14` = RTP_MISO 触摸，占用（虽然带 USART1_TX 复用）。
+- `PB14` = 厂商表标 `RTP_MISO` 触摸，占用（虽然带 USART1_TX 复用）；本工程 GT9xxx 实际作 **SDA**，见「触摸屏接线」一节。
 
 ## P1 / P2 排针网络全表（接外设时查这个）
 

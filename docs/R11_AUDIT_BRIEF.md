@@ -366,6 +366,14 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 - **P3-2 `f_close()` 返回值被忽略**：`BoardRec_Share()` 末尾 `(void)f_close(&sf); (void)f_close(&df);`；`third_party/FatFs/source/ff.c:4159` 的 `f_close()` 内部调用 `f_sync()` 刷新缓存，若最终写回失败仍会返回 `rc=0` 假成功。后续改进点：至少检查 `f_close(&df)` 返回值并置 `rc=1`，失败时可删除目标端不完整文件。
 - **处置**：`files.c` 当前无 `BoardRec_Share()` 调用方、固件经 `--gc-sections` 未链接该函数（二十一审字节与二十审一致），两项均非当前交付阻塞；按审计「不为此重新扩展板级测试、保留录音模块冻结」的建议**不改代码、不增测试钩子**，仅记入 `docs/IMPROVEMENT_BACKLOG.md` 维护期后续项。STM32 bin `c7f4a282…` 1,738,416 B（82.89%）/ ELF `b52878da…` 1,907,400 B 不变，heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）不变；`r16-freeze` 仍指 `b73e3bc`，不启动 R17。
 
+2026-12-28 README 文档审计（基准 `8440dad`，无 P1/P2，全部建议采纳，仅文档微调）：
+- **引脚资料冲突（优先处理）**：`README.md` 的 GT9xxx 接线 `PB11=SCL / PB14=SDA / PB12=RST / PB13=INT` 与 `gt9xxx.h`、`touch_port.c` 一致，但 `docs/HEADER_PINOUT.md:56-59` 的厂商原始网络表写 `PB11=CTP-SCL_RTP-SCK / PB12=CTP-SDA_RTP-MOSI / PB13=CTP-RST_RTP-CS / PB14=RTP_MISO`。修：**不覆盖厂商原始标注**，新增「触摸屏接线：厂商原始标注 vs 本工程实测」一节并列两层资料，说明本机 V1.1 板产品 ID `"1158"` 判据与厂商资料包 `RST=PB13/INT=PC4` 的差异。
+- **文件管理器措辞收紧**：`README.md` / `README_EN.md` 原「TF 卡目录浏览 / 选择 / 排序 / 删除」改为「固定分类目录浏览 / 选择 / 排序 / 删除（非通用多级目录树，无搜索/复制/移动）；录音支持播放与重命名」，与 `files.c` 头部范围一致。
+- **输入法与 QSPI 说明**：限定「零 RAM 占用」指字模与词组词典**数据本身** XIP（候选池/索引仍占 RAM），并明确默认 `YMGUI_IME_PHRASES_XIP=ON` 不代表新板首次烧录已有词组词典，须先 `tools/qspi_provision.py` 灌库。
+- **raw565 对拍前提**：补明真机逐帧比对需开启 `YMGUI_PORT_FRAME_MIRROR`（CMake option 默认 OFF，不执行每帧 300 KB 镜像复制）。
+- **新增「资源预算与验收边界」**：两版 README 同步当前资源表（Flash 82.89%、heap0 37,112 B / 余 248 B、SRAM1 77.61%、SRAM2 80.66%、ESP32 IRAM 92.99% / DRAM 87.84%）并链接 `docs/SIZE_BUDGET.md`；写明宿主/CI 通过≠全部触摸交互真机验收、≠无线环境必可用、演示应用≠硬件已接入，以及录音文件管理保护与 `docs/IMPROVEMENT_BACKLOG.md` 后续项。
+- 固件、参考哈希、CI 配置与冻结标签均未动；`r16-freeze` 仍指 `b73e3bc`，不启动 R17。
+
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 
 **唯一未闭环（按用户决定不做）**：手机经真实 SPP 推 1 MB / 3 MB 文件验收。
