@@ -1389,9 +1389,14 @@ int BoardRec_Share(int i)
     FIL  sf, df;
     UINT br = 0u, bw = 0u;
     uint8_t buf[512];
-    int  rc = 0;
+    int  rc = 0, busy;
 
     if (i < 0 || i >= s_rec_list_n) { return 2; }
+    /* 二十一审 P3：与 Rename/Delete 统一文件占用保护 —— FF_FS_LOCK=0 且
+     * FF_FS_REENTRANT=0，不得复制正在写入（头未回填）或正在播放的 WAV；
+     * 同步 512 B 块复制还可能拖慢主循环，加剧录音环积压。 */
+    busy = rec_file_open_busy(s_rec_list[i].path);
+    if (busy != 0) { return busy; }              /* -5 在播 / -6 录音中 */
     (void)f_mkdir(SHARE_DIR);
     {
         int n = snprintf(dst, sizeof(dst), "%s/%s", SHARE_DIR, s_rec_list[i].name);

@@ -358,6 +358,9 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 - **宿主测试**：新增 `rec_rename_record_guard()` 4 项断言（idle / 录音中 / 准备中 / 收尾中）及 -6 提示断言。
 验证：宿主 `rec_name_host_test: OK`；`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `c7f4a282…` 1,738,416 B（82.89%，+272 B）/ ELF `b52878da…` 1,907,400 B，heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）均不变，`check_size_budget` PASS、无新增编译警告；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`，`rec_rename_check`、`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS。⚠ 边界：录音中/准备中接口拒绝（-6）与 -5/-6 提示未在板上注入，由宿主纯函数断言与代码路径保证；触摸屏完整重命名/删除输入交互仍待人工验收。`r16-freeze` 仍指 `b73e3bc`，不移动；不启动 R17。按审计建议，公共接口边界已补齐，录音文件管理维护任务收敛，不再继续给该模块加测试钩子。
 
+2026-12-28 二十一审 P3（录音公共接口最后一个缺口，属实）：`BoardRec_Share()` 是仍暴露在 `src/audio_rec.h` / `phone_shell_board.h` 的公共接口（`files.c` 当前已改为调用音乐播放器，未再调用它），但它是唯一未调用 `rec_file_open_busy()` 的录音文件操作接口——`FF_FS_LOCK=0` 且 `FF_FS_REENTRANT=0`，若在录音中复制正在写入的 WAV（头未回填、可能不完整）或在播放中双句柄读同一文件，且同步 512 B 块复制会拖慢主循环、加剧录音环积压。修：`BoardRec_Share()` 入口调用 `rec_file_open_busy()`，录音/准备态返回 `-6`、在播完整路径返回 `-5`；两个公开头文件同步补齐 `0=成功 / 2=下标或路径非法 / 1=复制失败 / <0=在播或录音中拒绝(-5/-6)` 注释。
+验证：宿主 `rec_name_host_test: OK`、`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `c7f4a282…` **1,738,416 B（82.89%）/ ELF `b52878da…` 1,907,400 B，与二十审逐字节一致**（`BoardRec_Share()` 当前无调用方，`--gc-sections` 回收，故零 FLASH/SRAM 增量、参考哈希不变）；heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）均不变，`check_firmware_hash` 2/2；板上 `rec_rename_check`、`fs_check` 复跑 PASS。⚠ 边界：`-5/-6` 公开接口拒绝分支均未做板上故障注入（Share 无调用方、录音中注入会生成测试录音文件），由宿主纯函数与代码路径保证；触摸屏完整重命名/删除输入交互仍待人工验收。`r16-freeze` 仍指 `b73e3bc`，不移动；不启动 R17。按审计建议，录音文件管理模块到此暂时冻结，不再增加测试钩子。
+
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 
 **唯一未闭环（按用户决定不做）**：手机经真实 SPP 推 1 MB / 3 MB 文件验收。
