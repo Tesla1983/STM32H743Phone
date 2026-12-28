@@ -2693,5 +2693,19 @@
 #   tools/rec_rename_check.py：-95 文案补"准备"态。
 #   资源：FLASH 1,738,000 B（82.87%，+128 B）；heap0 37,112 B（余 248 B）不变；
 #     SRAM2 105,728 B（80.66%）不变。r16-freeze 仍指向 b73e3bc，未移动。
-65890cb7bdbd565b9bd5cb7adb6e0b5d735e22f749390f8238f5c266b2a5b0a4  ymgui-h743.bin
-31ceba5e38250337dd5049d94a74090206690b15dd823793412a2b1a70f288b9  ymgui-h743.elf
+# (历史 2026-12-28 十八审) 65890cb7bdbd565b9bd5cb7adb6e0b5d735e22f749390f8238f5c266b2a5b0a4  ymgui-h743.bin
+# (历史 2026-12-28 十八审) 31ceba5e38250337dd5049d94a74090206690b15dd823793412a2b1a70f288b9  ymgui-h743.elf
+#
+# 【2026-12-28 十四次更新：f_stat 失败关闭 + BoardRec_Rename 在播保护（审计十九审 P3）】
+#   src/rec_name.h：新增 REC_RN_ERR_PLAYING(-5)、REC_HOOK_ERR_* 常量、纯函数
+#     rec_temp_name_stat_verdict()（FR_OK->-93、FR_NO_FILE->0、其他错误->-92 失败关闭）；
+#     rec_rename_result_hint() 补在播提示。
+#   src/audio_rec.c：rec_rename_selftest 的 f_stat 查重改三态失败关闭；
+#     BoardRec_Rename() 接口层防御——FF_FS_LOCK=0 下按完整路径拒绝重命名正在播放/暂停
+#     的文件（返回 REC_RN_ERR_PLAYING，UI 路径已先 BoardRec_PlayStop() 不受影响）。
+#   host_check/rec_name_host_test.c：新增 f_stat 三态 6 项断言 + 在播错误码提示断言。
+#   tools/rec_rename_check.py：-92「临时文件名查询失败，请检查存储卡」提示。
+#   资源：FLASH 1,738,144 B（82.88%，+144 B）；heap0 37,112 B（余 248 B）与
+#     SRAM2 105,728 B（80.66%）均不变。r16-freeze 仍指向 b73e3bc，未移动。
+a2c975e8c062b2bcc11f4883c5945e3f7230f03366114ca38a28fdc67f3fc768  ymgui-h743.bin
+d316e8a8e7863693ecedd9bdeb51cf311595d669164d752b50d5a5824d4093ac  ymgui-h743.elf

@@ -43,6 +43,15 @@
 #define REC_RN_ERR_INDEX    (-2)  /* 列表下标非法 */
 #define REC_RN_ERR_NAME     (-3)  /* 文件名非法或超长 */
 #define REC_RN_ERR_REFRESH  (-4)  /* 文件已重命名成功，但列表重建失败（UI 状态需区分） */
+#define REC_RN_ERR_PLAYING  (-5)  /* 目标文件正在播放（FF_FS_LOCK=0，接口层防御） */
+
+/* 板测钩子拒绝码（g_rec_rn_rc1，与 tools/rec_rename_check.py 一致） */
+#define REC_HOOK_ERR_STAT_FAIL  (-92)  /* f_stat 查重返回未知错误：失败关闭，拒绝改卡 */
+#define REC_HOOK_ERR_TMP_EXISTS (-93)  /* 临时目标名 REC_RNT.WAV 已存在 */
+#define REC_HOOK_ERR_PLAYING    (-94)  /* 正在播放/暂停 */
+#define REC_HOOK_ERR_RECORDING  (-95)  /* 正在录音/准备/收尾（含 g_rec_pending） */
+#define REC_HOOK_ERR_EMPTY      (-97)  /* 录音列表为空 */
+#define REC_HOOK_ERR_SCAN       (-98)  /* 列表扫描失败 */
 
 /* 末 4 字符是否为 .WAV（不区分大小写）。 */
 static inline int rec_is_wav_ext(const char* s, int len)
@@ -119,7 +128,20 @@ static inline const char* rec_rename_result_hint(int rc)
     if (rc == REC_RN_ERR_REFRESH) { return "已重命名，但列表刷新失败"; }
     if (rc == REC_RN_ERR_NAME) { return "重命名失败：名字非法或过长"; }
     if (rc == REC_RN_ERR_INDEX) { return "重命名失败：下标无效"; }
+    if (rc == REC_RN_ERR_PLAYING) { return "重命名失败：该文件正在播放"; }
     return "重命名失败（卡满/已卸？）";
+}
+
+/* f_stat 查重三态判定（十九审 P3，纯函数，宿主单测覆盖，失败关闭）：
+ *   FR_OK      -> REC_HOOK_ERR_TMP_EXISTS (-93)：目标已存在，拒绝执行；
+ *   FR_NO_FILE -> 0：确认目标不存在，可以继续；
+ *   其他错误   -> REC_HOOK_ERR_STAT_FAIL (-92)：查询状态不确定，拒绝执行
+ *                （FR_DISK_ERR / FR_NOT_READY / FR_NO_PATH 等均不得当作查重通过）。 */
+static inline int rec_temp_name_stat_verdict(int fr, int fr_ok, int fr_no_file)
+{
+    if (fr == fr_ok) { return REC_HOOK_ERR_TMP_EXISTS; }
+    if (fr == fr_no_file) { return 0; }
+    return REC_HOOK_ERR_STAT_FAIL;
 }
 
 /* 刷新适配：扫描结果（成功返回录音数量 n>=0；失败返回负值）→ 回调状态码。

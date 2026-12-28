@@ -10,6 +10,8 @@
  *   匹配/重排后换下标/找不到/无播放/正在播的文件本身被改名取新下标）。
  * 十八审 P2/P3：新增 rec_rename_hook_guard() 录音准备态（g_rec_pending）拒绝断言；
  *   播放下标按**完整路径**匹配（跨目录同名文件不得误认）。
+ * 十九审 P3：新增 rec_temp_name_stat_verdict() f_stat 失败关闭三态断言；
+ *   REC_RN_ERR_PLAYING 接口层在播保护错误码与 UI 提示。
  * 由 host_check/ci_check_host.sh 编译并运行（无需开发板/FatFs/HAL）。
  * =========================================================================== */
 #include <stdio.h>
@@ -152,10 +154,12 @@ int main(void)
 
     /* 5. 错误码协议 + UI 提示映射（全分支） */
     CHECK(REC_RN_ERR_RENAME < 0 && REC_RN_ERR_INDEX < 0 &&
-          REC_RN_ERR_NAME < 0 && REC_RN_ERR_REFRESH < 0, "rename errors are negative");
+          REC_RN_ERR_NAME < 0 && REC_RN_ERR_REFRESH < 0 &&
+          REC_RN_ERR_PLAYING < 0, "rename errors are negative");
     CHECK((REC_RN_ERR_RENAME != REC_RN_ERR_INDEX) &&
           (REC_RN_ERR_INDEX != REC_RN_ERR_NAME) &&
-          (REC_RN_ERR_NAME != REC_RN_ERR_REFRESH), "rename errors distinct");
+          (REC_RN_ERR_NAME != REC_RN_ERR_REFRESH) &&
+          (REC_RN_ERR_PLAYING != REC_RN_ERR_REFRESH), "rename errors distinct");
     CHECK(strcmp(rec_rename_result_hint(2), "已重命名") == 0, "hint success");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_REFRESH),
                  "已重命名，但列表刷新失败") == 0, "hint refresh fail");
@@ -163,6 +167,8 @@ int main(void)
                  "重命名失败：名字非法或过长") == 0, "hint bad name");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_INDEX),
                  "重命名失败：下标无效") == 0, "hint bad index");
+    CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_PLAYING),
+                 "重命名失败：该文件正在播放") == 0, "hint playing");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_RENAME),
                  "重命名失败（卡满/已卸？）") == 0, "hint rename fail");
 
@@ -324,6 +330,20 @@ int main(void)
     CHECK(rec_rename_hook_guard(0, 0, 1) == -94, "hook guard playing -> -94");
     CHECK(rec_rename_hook_guard(2, 0, 0) == -95, "hook guard stopping -> -95");
     CHECK(rec_rename_hook_guard(0, 1, 1) == -95, "hook guard pending+playing -> -95");
+
+    /* 10. 十九审 P3：f_stat 查重失败关闭三态（FatFs: FR_OK=0, FR_NO_FILE=4） */
+    CHECK(rec_temp_name_stat_verdict(0, 0, 4) == REC_HOOK_ERR_TMP_EXISTS,
+          "stat FR_OK -> -93 exists");
+    CHECK(rec_temp_name_stat_verdict(4, 0, 4) == 0,
+          "stat FR_NO_FILE -> 0 allowed");
+    CHECK(rec_temp_name_stat_verdict(1, 0, 4) == REC_HOOK_ERR_STAT_FAIL,
+          "stat FR_DISK_ERR -> -92 fail closed");
+    CHECK(rec_temp_name_stat_verdict(3, 0, 4) == REC_HOOK_ERR_STAT_FAIL,
+          "stat FR_NOT_READY -> -92 fail closed");
+    CHECK(rec_temp_name_stat_verdict(5, 0, 4) == REC_HOOK_ERR_STAT_FAIL,
+          "stat FR_NO_PATH -> -92 fail closed");
+    CHECK(rec_temp_name_stat_verdict(6, 0, 4) == REC_HOOK_ERR_STAT_FAIL,
+          "stat FR_INVALID_NAME -> -92 fail closed");
 
     if (fails == 0) { printf("rec_name_host_test: OK\n"); return 0; }
     printf("rec_name_host_test: %d failed\n", fails);
