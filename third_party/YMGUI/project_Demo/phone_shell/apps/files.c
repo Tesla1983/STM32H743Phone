@@ -1377,6 +1377,10 @@ static void rec_on_del(GYOBJ obj)
 			YMGUI_Obj_Invalidate(state.rec_list);
 			rec_set_hint("已删除");
 		}
+		else if (rc == REC_RN_ERR_RECORDING)
+			rec_set_hint("删除失败：正在录音或准备中");
+		else if (rc == REC_RN_ERR_PLAYING)
+			rec_set_hint("删除失败：该文件正在播放");
 		else if (rc == 2)
 			rec_set_hint("删除失败：下标无效");
 		else

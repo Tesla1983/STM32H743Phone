@@ -135,8 +135,8 @@ int         BoardRec_PlayPaused(void);
 uint32_t    BoardRec_PlayElapsedMs(void);
 uint32_t    BoardRec_PlayTotalMs(void);
 int         BoardRec_PlaySeek(uint32_t ms);
-int         BoardRec_Delete(int i, int* next_valid);     /* 删第 i 条；成功写回 next_valid(-1=空) */
-int         BoardRec_Rename(int i, const char* newname);  /* 重命名；成功返回新下标(>=0)，失败<0（REC_RN_ERR_*：-1 改名失败 / -2 下标 / -3 名字非法或超长 / -4 已改名但列表刷新失败） */
+int         BoardRec_Delete(int i, int* next_valid);     /* 删第 i 条；成功写回 next_valid(-1=空)；<0 = 在播/录音中拒绝 */
+int         BoardRec_Rename(int i, const char* newname);  /* 重命名；成功返回新下标(>=0)，失败<0（REC_RN_ERR_*：-1 改名失败 / -2 下标 / -3 名字非法或超长 / -4 已改名但列表刷新失败 / -5 目标文件正在播放或暂停 / -6 正在录音或准备中） */
 int         BoardRec_Share(int i);                      /* 复制到 /YMGUI/SHARE；0 = 成功 */
 
 #endif /* AUDIO_REC_H */

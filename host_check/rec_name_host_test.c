@@ -12,6 +12,7 @@
  *   播放下标按**完整路径**匹配（跨目录同名文件不得误认）。
  * 十九审 P3：新增 rec_temp_name_stat_verdict() f_stat 失败关闭三态断言；
  *   REC_RN_ERR_PLAYING 接口层在播保护错误码与 UI 提示。
+ * 二十审 P3：新增 rec_rename_record_guard() 录音/准备态保护断言与提示。
  * 由 host_check/ci_check_host.sh 编译并运行（无需开发板/FatFs/HAL）。
  * =========================================================================== */
 #include <stdio.h>
@@ -155,11 +156,13 @@ int main(void)
     /* 5. 错误码协议 + UI 提示映射（全分支） */
     CHECK(REC_RN_ERR_RENAME < 0 && REC_RN_ERR_INDEX < 0 &&
           REC_RN_ERR_NAME < 0 && REC_RN_ERR_REFRESH < 0 &&
-          REC_RN_ERR_PLAYING < 0, "rename errors are negative");
+          REC_RN_ERR_PLAYING < 0 && REC_RN_ERR_RECORDING < 0,
+          "rename errors are negative");
     CHECK((REC_RN_ERR_RENAME != REC_RN_ERR_INDEX) &&
           (REC_RN_ERR_INDEX != REC_RN_ERR_NAME) &&
           (REC_RN_ERR_NAME != REC_RN_ERR_REFRESH) &&
-          (REC_RN_ERR_PLAYING != REC_RN_ERR_REFRESH), "rename errors distinct");
+          (REC_RN_ERR_PLAYING != REC_RN_ERR_REFRESH) &&
+          (REC_RN_ERR_RECORDING != REC_RN_ERR_PLAYING), "rename errors distinct");
     CHECK(strcmp(rec_rename_result_hint(2), "已重命名") == 0, "hint success");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_REFRESH),
                  "已重命名，但列表刷新失败") == 0, "hint refresh fail");
@@ -169,6 +172,8 @@ int main(void)
                  "重命名失败：下标无效") == 0, "hint bad index");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_PLAYING),
                  "重命名失败：该文件正在播放") == 0, "hint playing");
+    CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_RECORDING),
+                 "重命名失败：正在录音或准备中") == 0, "hint recording");
     CHECK(strcmp(rec_rename_result_hint(REC_RN_ERR_RENAME),
                  "重命名失败（卡满/已卸？）") == 0, "hint rename fail");
 
@@ -344,6 +349,15 @@ int main(void)
           "stat FR_NO_PATH -> -92 fail closed");
     CHECK(rec_temp_name_stat_verdict(6, 0, 4) == REC_HOOK_ERR_STAT_FAIL,
           "stat FR_INVALID_NAME -> -92 fail closed");
+
+    /* 11. 二十审 P3：公共接口录音/准备态保护 */
+    CHECK(rec_rename_record_guard(0, 0) == 0, "record guard idle -> 0");
+    CHECK(rec_rename_record_guard(1, 0) == REC_RN_ERR_RECORDING,
+          "record guard recording -> -6");
+    CHECK(rec_rename_record_guard(0, 1) == REC_RN_ERR_RECORDING,
+          "record guard pending -> -6");
+    CHECK(rec_rename_record_guard(2, 0) == REC_RN_ERR_RECORDING,
+          "record guard stopping -> -6");
 
     if (fails == 0) { printf("rec_name_host_test: OK\n"); return 0; }
     printf("rec_name_host_test: %d failed\n", fails);

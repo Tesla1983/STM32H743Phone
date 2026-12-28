@@ -2707,5 +2707,18 @@
 #   tools/rec_rename_check.py：-92「临时文件名查询失败，请检查存储卡」提示。
 #   资源：FLASH 1,738,144 B（82.88%，+144 B）；heap0 37,112 B（余 248 B）与
 #     SRAM2 105,728 B（80.66%）均不变。r16-freeze 仍指向 b73e3bc，未移动。
-a2c975e8c062b2bcc11f4883c5945e3f7230f03366114ca38a28fdc67f3fc768  ymgui-h743.bin
-d316e8a8e7863693ecedd9bdeb51cf311595d669164d752b50d5a5824d4093ac  ymgui-h743.elf
+# (历史 2026-12-28 十九审) a2c975e8c062b2bcc11f4883c5945e3f7230f03366114ca38a28fdc67f3fc768  ymgui-h743.bin
+# (历史 2026-12-28 十九审) d316e8a8e7863693ecedd9bdeb51cf311595d669164d752b50d5a5824d4093ac  ymgui-h743.elf
+#
+# 【2026-12-28 十五次更新：公共接口补录音态保护 + 头文件 -5/-6 错误码同步（审计二十审）】
+#   src/rec_name.h：新增 REC_RN_ERR_RECORDING(-6) 与纯函数 rec_rename_record_guard()
+#     （g_rec_state!=0 或 g_rec_pending!=0 拒绝）、rec_rename_result_hint 补提示。
+#   src/audio_rec.c：新增 rec_file_open_busy() 统一保护 BoardRec_Rename() 与
+#     BoardRec_Delete()（FF_FS_LOCK=0，rec_list_build 会枚举正在写入的录音 WAV）。
+#   src/audio_rec.h / phone_shell_board.h：同步 -5/-6 错误码注释与删除接口说明；
+#   files.c：删除失败分支提示 -5/-6。
+#   host_check/rec_name_host_test.c：新增录音/准备态保护 4 项断言与提示断言。
+#   资源：FLASH 1,738,416 B（82.89%，+272 B）；heap0 37,112 B（余 248 B）与
+#     SRAM2 105,728 B（80.66%）均不变。r16-freeze 仍指向 b73e3bc，未移动。
+c7f4a282bc380a02f4a10172844bc4a9ae47e4578f442c898ac161e47a7230ed  ymgui-h743.bin
+b52878da2333755d5f1869619e207d86c4c2c0a1b804e4a9b17d3fb792bac6fa  ymgui-h743.elf

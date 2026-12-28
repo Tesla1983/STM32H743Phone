@@ -1224,10 +1224,35 @@ int BoardRec_PlaySeek(uint32_t ms)
     return -1;   /* 录音卡片只做进度展示，不提供拖动跳播 */
 }
 
+/* 十九审 P3 / 二十审 P3：公共接口（改名/删除）文件占用保护。
+ * FF_FS_LOCK=0（third_party/FatFs/source/ffconf.h:271），FatFs 不阻止重命名或
+ * 删除仍被 wav_play / 录音引擎打开的 FIL；rec_list_build() 会枚举**正在写入的
+ * 录音文件**（它同样是 .WAV），不能只靠 UI 停播来兜底。 */
+static int rec_file_open_busy(const char* path)
+{
+    if (rec_rename_record_guard((g_rec_state != 0u) ? 1 : 0,
+                                (g_rec_pending != 0u) ? 1 : 0) != 0)
+    {
+        return REC_RN_ERR_RECORDING;                 /* -6 录音/准备/收尾中 */
+    }
+    if (wav_play_busy() || wav_play_paused())
+    {
+        char cur[REC_PATH_MAX];
+        if (wav_play_current_path(cur, (int)sizeof(cur)) == 0 &&
+            strcmp(cur, path) == 0)
+        {
+            return REC_RN_ERR_PLAYING;               /* -5 在播/暂停文件 */
+        }
+    }
+    return 0;
+}
+
 int BoardRec_Delete(int i, int* next_valid)
 {
-    int rc;
+    int rc, busy;
     if (i < 0 || i >= s_rec_list_n) { return 2; }   /* 下标非法 */
+    busy = rec_file_open_busy(s_rec_list[i].path);
+    if (busy != 0) { return busy; }                  /* -5 在播 / -6 录音中 */
     rc = f_unlink(s_rec_list[i].path);
     if (rc != FR_OK) { return 1; }                   /* 删除失败（卡卸了/文件锁）*/
     (void)rec_list_build();                          /* 重建列表 */
@@ -1288,19 +1313,10 @@ static int rec_rename_op_refresh(const char* new_name, void* ctx, int* new_index
 
 int BoardRec_Rename(int i, const char* newname)
 {
+    int busy;
     if (i < 0 || i >= s_rec_list_n) { return REC_RN_ERR_INDEX; }
-    /* 十九审 P3：接口层防御 —— third_party/FatFs/source/ffconf.h:271 的
-     * FF_FS_LOCK=0，FatFs 不阻止重命名仍被 wav_play 打开的文件（UI 路径会先
-     * BoardRec_PlayStop()，但别的调用方可能绕过）。按完整路径核对在播文件。 */
-    if (wav_play_busy() || wav_play_paused())
-    {
-        char cur[REC_PATH_MAX];
-        if (wav_play_current_path(cur, (int)sizeof(cur)) == 0 &&
-            strcmp(cur, s_rec_list[i].path) == 0)
-        {
-            return REC_RN_ERR_PLAYING;
-        }
-    }
+    busy = rec_file_open_busy(s_rec_list[i].path);
+    if (busy != 0) { return busy; }
     {
         RecRenameCtx ctx;
         /* BoardRec_PlayIndex() 顺带清掉"已停播却残留"的下标，避免误判在播 */

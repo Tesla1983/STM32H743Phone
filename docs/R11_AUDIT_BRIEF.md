@@ -16,10 +16,10 @@
 |---|---|
 | 上轮 commit（已推） | `fa6bd64`（R11-04/R11-05 一轮）、`3fec958`（本文件初版）、`c87c774`（R11-05 二轮 + 自愈） |
 | 后续 commit（已推） | `6bc99b5`（ESP32 WiFi 凭据 / 天气「等待天气」）、`f82c6b9`（4° 度符号）、`37a91c1` + `ffeb9d7`（审计/基线文档）、`5eeddf1`（R13 审计微调）、`1445eb7`（R14 归属地重试 + HTTPS 主源）、`058d3b4`（R15 审计评估与修复）、`05c90a2`（R16 固件基线）、`b73e3bc`（交付文档冻结，tag `r16-freeze`） |
-| STM32 固件 | `build/ymgui-h743.bin` sha256 `a2c975e8c062b2bcc11f4883c5945e3f7230f03366114ca38a28fdc67f3fc768`（1,738,144 B，FLASH 82.88%，heap0 37,112 B；2026-12-28 十九审后维护构建，见 3.7） |
-| STM32 ELF | sha256 `d316e8a8e7863693ecedd9bdeb51cf311595d669164d752b50d5a5824d4093ac`（1,907,284 B） |
+| STM32 固件 | `build/ymgui-h743.bin` sha256 `c7f4a282bc380a02f4a10172844bc4a9ae47e4578f442c898ac161e47a7230ed`（1,738,416 B，FLASH 82.89%，heap0 37,112 B；2026-12-28 二十审后维护构建，见 3.7） |
+| STM32 ELF | sha256 `b52878da2333755d5f1869619e207d86c4c2c0a1b804e4a9b17d3fb792bac6fa`（1,907,400 B） |
 | ESP32 固件 | `firmware/esp32_uplink/build/esp32_com8_wifi.bin`（**1,401,984 B**；本地用不入库的 `sdkconfig.defaults.local` 真实凭据构建并已重烧；含构建时间不入库，哈希不作 CI 比对基线；CI 的 `esp32-build` 用占位凭据仅验证可编译/预算） |
-| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301）；2026-12-27 SD 恢复读回返回码固件重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`，`g_sd_restore_read_rc=0xFFFFFFFF` 未执行哨兵），`sd_check` 单轮/`--repeat 2`、`sd_dma_check` `--repeat 1`/`--hs --repeat 1` 全 PASS（见 3.7）；2026-12-27 八审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），上述四组回归全 PASS 且 B/C 阶段写读返回码分别可见；2026-12-27 十四审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），`g_rec_scan_n=12/12`、`fs_check`、`sd_check`、`sd_dma_check --hs`、`wav_play_check` 均 PASS；2026-12-28 十七审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`、`g_rec_scan_busy=0`、`g_rec_rn_rc1/2=0` 零初始化），`rec_rename_check`（含新完成判据）`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS，且播放中触发钩子实测被拒 `rc1=-94`（文件未动）；2026-12-28 十八审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），`rec_rename_check`、`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS；2026-12-28 十九审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），同上全 PASS |
+| 板上一致性 | 2026-12-26 双端重烧（R16）：STM32 probe-rs download + reset（`g_fault=0/g_shell_rc=0`，`ci/check_firmware_hash.py` 2/2 PASS）；ESP32 COM7 重烧并实测开机（NTP 校时 → 归属地门控 → 柳州 101300301）；2026-12-27 SD 恢复读回返回码固件重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`，`g_sd_restore_read_rc=0xFFFFFFFF` 未执行哨兵），`sd_check` 单轮/`--repeat 2`、`sd_dma_check` `--repeat 1`/`--hs --repeat 1` 全 PASS（见 3.7）；2026-12-27 八审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），上述四组回归全 PASS 且 B/C 阶段写读返回码分别可见；2026-12-27 十四审再次重烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），`g_rec_scan_n=12/12`、`fs_check`、`sd_check`、`sd_dma_check --hs`、`wav_play_check` 均 PASS；2026-12-28 十七审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`、`g_rec_scan_busy=0`、`g_rec_rn_rc1/2=0` 零初始化），`rec_rename_check`（含新完成判据）`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS，且播放中触发钩子实测被拒 `rc1=-94`（文件未动）；2026-12-28 十八审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），`rec_rename_check`、`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS；2026-12-28 十九审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），同上全 PASS；2026-12-28 二十审再烧（`g_boot_magic=0x594D4731`、`g_shell_rc=0`），同上全 PASS |
 | CI（Firmware build & reproducibility） | `50599503666`（c87c774）、`50603317914`（6bc99b5）、`50604999148`（f82c6b9）、`51772652308`（ffeb9d7）、`51778974099`（5eeddf1 / R13）、`51785523716`（1445eb7 / R14）、`51926657450`（058d3b4 / R15）、`51937938392`（05c90a2 / R16，Run #118）均 **success** |
 
 ## 一、R11-04 — D2 SRAM 跨复位未清零：**✅ 闭环（一轮）**
@@ -209,8 +209,8 @@
 
 | 项 | 值 |
 |---|---|
-| STM32 bin | `a2c975e8c062b2bcc11f4883c5945e3f7230f03366114ca38a28fdc67f3fc768`（1,738,144 B，FLASH 82.88%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +1,312 B：DMA 台架 +88、SD 读回 rc +32、8 扇区写 rc +16、录音重命名修复 +120+88、十六审刷新/读取/播放恢复与板测钩子 +464、十七审 +232、十八审 +128、十九审 f_stat 失败关闭/接口层在播保护 +144） |
-| STM32 ELF | `d316e8a8e7863693ecedd9bdeb51cf311595d669164d752b50d5a5824d4093ac`（1,907,284 B） |
+| STM32 bin | `c7f4a282bc380a02f4a10172844bc4a9ae47e4578f442c898ac161e47a7230ed`（1,738,416 B，FLASH 82.89%，`ci/firmware_reference.sha256` CI 复现基线；较 `r16-freeze` 快照 +1,584 B：DMA 台架 +88、SD 读回 rc +32、8 扇区写 rc +16、录音重命名修复 +120+88、十六审刷新/读取/播放恢复与板测钩子 +464、十七审 +232、十八审 +128、十九审 +144、二十审接口层录音态保护与头文件错误码同步 +272） |
+| STM32 ELF | `b52878da2333755d5f1869619e207d86c4c2c0a1b804e4a9b17d3fb792bac6fa`（1,907,400 B） |
 | ESP32 bin | `261868ff142e9ecbac56d84c897d53b6f49032bf9f84d4ceebb2d50bd2ea5baf`（1,401,984 B，66.85%；本地 `sdkconfig.defaults.local` 真实凭据构建，含构建时间，仅记录板上实测值，不作 CI 复现基线；CI 用占位凭据仅验编译/预算） |
 | 构建环境 | Arm GNU Toolchain 14.3.Rel1 (14.3.1)、ESP-IDF v6.1 (`E:\esp\.espressif\v6.1\esp-idf`)、probe-rs 0.29.1、CMake/Ninja；烧录 `probe-rs download`+`reset`（STM32）、`tools/flash.sh COM7`（ESP32） |
 
@@ -351,6 +351,12 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 - **P3-2 `BoardRec_Rename()` 接口层播放保护**：`third_party/FatFs/source/ffconf.h:271` 为 `FF_FS_LOCK 0`，FatFs 不阻止重命名仍被 `wav_play` 打开的文件；原 UI 路径 `files.c` 在调用前已 `BoardRec_PlayStop()`，但接口自身无防御。修：`BoardRec_Rename()` 入口在 `wav_play_busy() || wav_play_paused()` 时用 `wav_play_current_path()` 完整路径与 `s_rec_list[i].path` 比较，命中即返回 `REC_RN_ERR_PLAYING(-5)` 并把提示映射到 `rec_rename_result_hint()`；现有 UI 停播路径不受影响。
 - **宿主测试**：`rec_name_host_test.c` 新增 `f_stat` 三态 6 项断言（FR_OK / FR_NO_FILE / FR_DISK_ERR / FR_NOT_READY / FR_NO_PATH / FR_INVALID_NAME）与 `REC_RN_ERR_PLAYING` 提示断言。
 验证：宿主 `rec_name_host_test: OK`；`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `a2c975e8…` 1,738,144 B（82.88%，+144 B）/ ELF `d316e8a8…` 1,907,284 B，heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）均不变，`check_size_budget` PASS、无新增编译警告；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`，`rec_rename_check`、`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS。⚠ 边界：-92 查重失败与 `BoardRec_Rename()` 在播拒绝（-5）未在板上人工故障注入，由宿主三态纯函数断言与代码路径保证；触摸屏完整重命名输入交互尚未人工验收。`r16-freeze` 仍指 `b73e3bc`，不移动；不启动 R17。按审计建议，录音重命名模块至此收敛，不再继续打补丁。
+
+2026-12-28 二十审 P3（公共接口边界补齐，两条均属实；十九审 f_stat 失败关闭与在播保护确认成立）：
+- **P3-1 公开头文件错误码遗漏**：`src/rec_name.h` 已定义 `REC_RN_ERR_PLAYING(-5)`，但 `src/audio_rec.h:139` 与 `third_party/YMGUI/project_Demo/phone_shell/phone_shell_board.h:348` 的函数注释仍只列出 -1..-4。修：两处注释统一补齐 `-5 目标文件正在播放或暂停` / `-6 正在录音或准备中`，`BoardRec_Delete()` 注释同步标明 `<0 = 在播/录音中拒绝`。
+- **P3-2 公共接口未覆盖录音中/准备中的 FIL**：`g_rec_state != 0` 或 `g_rec_pending != 0` 时录音引擎持有打开的 `s_f`，且 `rec_list_build()` 会枚举正在写入的录音 .WAV；`FF_FS_LOCK=0` 下 `BoardRec_Rename()` / `BoardRec_Delete()` 缺少录音态防御。修：`src/rec_name.h` 新增 `REC_RN_ERR_RECORDING(-6)` 与纯函数 `rec_rename_record_guard()`；`src/audio_rec.c` 抽出 `rec_file_open_busy()` 统一给 `BoardRec_Rename()` 与 `BoardRec_Delete()` 做「录音/准备态优先拒绝(-6) → 在播完整路径拒绝(-5)」；`files.c` 删除失败分支补 -5/-6 提示，`rec_rename_result_hint()` 同步。
+- **宿主测试**：新增 `rec_rename_record_guard()` 4 项断言（idle / 录音中 / 准备中 / 收尾中）及 -6 提示断言。
+验证：宿主 `rec_name_host_test: OK`；`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `c7f4a282…` 1,738,416 B（82.89%，+272 B）/ ELF `b52878da…` 1,907,400 B，heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）均不变，`check_size_budget` PASS、无新增编译警告；烧录后 `g_boot_magic=0x594D4731`、`g_shell_rc=0`，`rec_rename_check`、`fs_check`、`sd_check`、`sd_dma_check --hs --repeat 1`、`wav_play_check` 全 PASS。⚠ 边界：录音中/准备中接口拒绝（-6）与 -5/-6 提示未在板上注入，由宿主纯函数断言与代码路径保证；触摸屏完整重命名/删除输入交互仍待人工验收。`r16-freeze` 仍指 `b73e3bc`，不移动；不启动 R17。按审计建议，公共接口边界已补齐，录音文件管理维护任务收敛，不再继续给该模块加测试钩子。
 
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 

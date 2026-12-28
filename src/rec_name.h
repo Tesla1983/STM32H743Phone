@@ -44,6 +44,7 @@
 #define REC_RN_ERR_NAME     (-3)  /* 文件名非法或超长 */
 #define REC_RN_ERR_REFRESH  (-4)  /* 文件已重命名成功，但列表重建失败（UI 状态需区分） */
 #define REC_RN_ERR_PLAYING  (-5)  /* 目标文件正在播放（FF_FS_LOCK=0，接口层防御） */
+#define REC_RN_ERR_RECORDING (-6) /* 正在录音或准备中（录音 FIL 仍打开，公共接口拒绝改名/删除） */
 
 /* 板测钩子拒绝码（g_rec_rn_rc1，与 tools/rec_rename_check.py 一致） */
 #define REC_HOOK_ERR_STAT_FAIL  (-92)  /* f_stat 查重返回未知错误：失败关闭，拒绝改卡 */
@@ -129,7 +130,17 @@ static inline const char* rec_rename_result_hint(int rc)
     if (rc == REC_RN_ERR_NAME) { return "重命名失败：名字非法或过长"; }
     if (rc == REC_RN_ERR_INDEX) { return "重命名失败：下标无效"; }
     if (rc == REC_RN_ERR_PLAYING) { return "重命名失败：该文件正在播放"; }
+    if (rc == REC_RN_ERR_RECORDING) { return "重命名失败：正在录音或准备中"; }
     return "重命名失败（卡满/已卸？）";
+}
+
+/* 公共接口录音/准备态保护（二十审 P3，纯函数，宿主单测覆盖）：
+ *   g_rec_state != 0（录音中/收尾中）或 g_rec_pending != 0（等放音淡出/ES8311
+ *   ADC 隔拍重试）时，录音引擎仍持有打开的 FIL；FF_FS_LOCK=0 下不得改名或删除
+ *   卡上文件。返回 REC_RN_ERR_RECORDING(-6) 表示拒绝，0 表示未处于录音状态。 */
+static inline int rec_rename_record_guard(int rec_state, int rec_pending)
+{
+    return (rec_state != 0 || rec_pending != 0) ? REC_RN_ERR_RECORDING : 0;
 }
 
 /* f_stat 查重三态判定（十九审 P3，纯函数，宿主单测覆盖，失败关闭）：
