@@ -361,6 +361,11 @@ CACR=0x00000005，rc=0；注入 CCR 读取失败 → rc=1 [FAIL]；注入 CACR �
 2026-12-28 二十一审 P3（录音公共接口最后一个缺口，属实）：`BoardRec_Share()` 是仍暴露在 `src/audio_rec.h` / `phone_shell_board.h` 的公共接口（`files.c` 当前已改为调用音乐播放器，未再调用它），但它是唯一未调用 `rec_file_open_busy()` 的录音文件操作接口——`FF_FS_LOCK=0` 且 `FF_FS_REENTRANT=0`，若在录音中复制正在写入的 WAV（头未回填、可能不完整）或在播放中双句柄读同一文件，且同步 512 B 块复制会拖慢主循环、加剧录音环积压。修：`BoardRec_Share()` 入口调用 `rec_file_open_busy()`，录音/准备态返回 `-6`、在播完整路径返回 `-5`；两个公开头文件同步补齐 `0=成功 / 2=下标或路径非法 / 1=复制失败 / <0=在播或录音中拒绝(-5/-6)` 注释。
 验证：宿主 `rec_name_host_test: OK`、`ci_check_host.sh` selftest OK + 13/13 raw565 两遍一致；STM32 重建 bin `c7f4a282…` **1,738,416 B（82.89%）/ ELF `b52878da…` 1,907,400 B，与二十审逐字节一致**（`BoardRec_Share()` 当前无调用方，`--gc-sections` 回收，故零 FLASH/SRAM 增量、参考哈希不变）；heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）均不变，`check_firmware_hash` 2/2；板上 `rec_rename_check`、`fs_check` 复跑 PASS。⚠ 边界：`-5/-6` 公开接口拒绝分支均未做板上故障注入（Share 无调用方、录音中注入会生成测试录音文件），由宿主纯函数与代码路径保证；触摸屏完整重命名/删除输入交互仍待人工验收。`r16-freeze` 仍指 `b73e3bc`，不移动；不启动 R17。按审计建议，录音文件管理模块到此暂时冻结，不再增加测试钩子。
 
+2026-12-28 二十二审（802b804，无 P1/P2，两项 P3 均属实但按审计建议仅记录、不改固件）：
+- **P3-1 `BoardRec_Share()` 同步复制可能拖垮播放**：`rec_file_open_busy()` 仅按完整路径拒绝「同文件」在播，若正在播放 `/YMGUI/MUSIC/A.WAV` 同时复制 `/YMGUI/RECORD/B.WAV` 会被放行；而 `src/main.c:1391` 明确 `wav_play_tick()` 必须每拍调用（半缓冲仅 42 ms，漏一拍即卡顿），`BoardRec_Share()` 是单次调用内 512 B 同步整文件读写循环，长文件会阻塞主循环。后续改进点：播放任意文件时拒绝启动同步复制，或将复制改造成分批状态机让主循环继续补数。
+- **P3-2 `f_close()` 返回值被忽略**：`BoardRec_Share()` 末尾 `(void)f_close(&sf); (void)f_close(&df);`；`third_party/FatFs/source/ff.c:4159` 的 `f_close()` 内部调用 `f_sync()` 刷新缓存，若最终写回失败仍会返回 `rc=0` 假成功。后续改进点：至少检查 `f_close(&df)` 返回值并置 `rc=1`，失败时可删除目标端不完整文件。
+- **处置**：`files.c` 当前无 `BoardRec_Share()` 调用方、固件经 `--gc-sections` 未链接该函数（二十一审字节与二十审一致），两项均非当前交付阻塞；按审计「不为此重新扩展板级测试、保留录音模块冻结」的建议**不改代码、不增测试钩子**，仅记入 `docs/IMPROVEMENT_BACKLOG.md` 维护期后续项。STM32 bin `c7f4a282…` 1,738,416 B（82.89%）/ ELF `b52878da…` 1,907,400 B 不变，heap0 37,112 B（余 248 B）、SRAM2 105,728 B（80.66%）不变；`r16-freeze` 仍指 `b73e3bc`，不启动 R17。
+
 **标签策略**：`r16-freeze` 保持指向交付冻结提交 `b73e3bc`；后续文档勘误留在 `main`，不移动冻结标签；仅在固件实际变更时建立新版本基线。
 
 **唯一未闭环（按用户决定不做）**：手机经真实 SPP 推 1 MB / 3 MB 文件验收。

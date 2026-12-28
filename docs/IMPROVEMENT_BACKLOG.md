@@ -228,3 +228,13 @@
 | R16-03 | **最终构建/预算/哈希/板上复核** | ESP32 重编重烧（1,401,984 B / 66.85%、IRAM 92.99%、DRAM 87.84% 余 15,149 B，预算 PASS）；STM32 固件未改，向量表 `0x08000441` 与参考 ELF 一致、`check_firmware_hash` 2/2；`bt_file_check --snap 0 --wait 45 --w 272 --h 152` B0–B6 全 PASS（124,086 B / 7,552 ms / 16.0 KB/s，`spp_rx=consume=124086 drop=0 hwm=2039/2047 fail=0`）、`bt_real_check` R0–R5、`bt_failover_check` PASS；宿主 `ci_check_host.sh` 13/13 两遍一致；板上抓屏 `18:56 柳州市 8° 多云 高 13° 低 6°` | ✅ 已验证（2026-12-26） |
 
 ⚠ 仍未闭环（按用户决定不做）：手机经真实 SPP 推 1 MB / 3 MB 文件验收。当前以「自测源走 ingress 同路径 + 真机 OPEN/ABORT/重连/回退回归 + 20 轮 OPEN 压力」近似。
+
+## 维护期后续项（2026-12-28，R16 冻结后录音文件管理模块；均非当前交付阻塞）
+
+`802b804` 完成 Rename / Delete / Share 三个公共接口的 `rec_file_open_busy()` 统一保护（`REC_RN_ERR_PLAYING=-5` 在播完整路径、`REC_RN_ERR_RECORDING=-6` 录音/准备态），录音模块暂时冻结、不再增加测试钩子。二十二审对 `802b804` 确认无 P1/P2，保留以下两项 P3 作为后续维护记录：
+
+| # | 项 | 位置 / 风险 | 后续改进方向 | 状态 |
+|---|---|---|---|---|
+| M-01 | **P3 `BoardRec_Share()` 同步复制阻塞主循环** | `src/audio_rec.c:BoardRec_Share()` 单次调用内 512 B 整文件读写循环；`rec_file_open_busy()` 只拒「同文件」在播，若播放 `/YMGUI/MUSIC/A.WAV` 时复制 `/YMGUI/RECORD/B.WAV` 会放行。`src/main.c:1391` 要求 `wav_play_tick()` 每拍调用（半缓冲 42 ms，漏拍即卡顿），长文件复制可能造成音频欠载 | 播放**任意文件**时拒绝启动同步复制；或把复制改造成分批状态机，让主循环继续驱动音频/录音服务 | 📝 已记录（当前 `files.c` 无调用方、`--gc-sections` 未链接，不阻塞） |
+| M-02 | **P3 `BoardRec_Share()` 忽略 `f_close()` 返回值** | `(void)f_close(&sf); (void)f_close(&df);`；`third_party/FatFs/source/ff.c:4159` 的 `f_close()` 内部调 `f_sync()`，末尾刷新失败时 `rc` 仍为 0，可能把不完整导出文件当成功 | 至少检查 `f_close(&df)` 并置 `rc=1`；失败时可 `f_unlink(dst)` 清理不完整目标文件 | 📝 已记录（同上，不阻塞） |
+| M-03 | **UI 实物验收待办** | 触摸屏完整重命名/删除输入交互、录音中触发删除时 UI 提示与文件未被操作，尚未人工验收 | 人工在板上走一遍文件管理器重命名/删除流程（含录音中场景） | ⏳ 待人工验收 |
